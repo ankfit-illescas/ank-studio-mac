@@ -469,7 +469,7 @@ final class Project: ObservableObject {
         }
     }
 
-    func cancelExport() { exportSession?.cancel() }
+    func cancelExport() { exportSession?.cancelExport() }
 
     // MARK: Teclado
 
