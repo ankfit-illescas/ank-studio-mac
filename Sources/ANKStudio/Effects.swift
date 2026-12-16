@@ -266,7 +266,7 @@ enum FX {
                 if abs(temp) > 0.001 {
                     img = img.applyingFilter("CITemperatureAndTint", parameters: [
                         "inputNeutral": CIVector(x: 6500, y: 0),
-                        "inputTargetNeutral": CIVector(x: 6500 + temp * 3000, y: 0)
+                        "inputTargetNeutral": CIVector(x: 6500 - temp * 3000, y: 0)
                     ])
                 }
             case .bw:

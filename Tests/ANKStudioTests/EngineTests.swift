@@ -117,7 +117,7 @@ final class EngineTests: XCTestCase {
 
         // Las instrucciones deben cubrir todo sin huecos
         var cursor = CMTime.zero
-        for case let ins as AVVideoCompositionInstruction in vc.instructions {
+        for ins in vc.instructions {
             XCTAssertEqual(ins.timeRange.start.seconds, cursor.seconds, accuracy: 1e-4)
             cursor = ins.timeRange.end
         }
