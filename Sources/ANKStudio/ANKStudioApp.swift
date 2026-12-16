@@ -41,6 +41,7 @@ struct ANKStudioApp: App {
                     .keyboardShortcut("k")
                 Button("Eliminar selección  (⌫)") { Project.shared.deleteSelected(ripple: false) }
                 Button("Eliminar y cerrar hueco  (⇧⌫)") { Project.shared.deleteSelected(ripple: true) }
+                Button("Separar / vincular audio  (⌘L)") { Project.shared.toggleLink() }
                 Divider()
                 Button("Seleccionar todo  (⌘A)") { Project.shared.selectAll() }
                 Button("Deseleccionar  (⇧⌘A)") { Project.shared.selection = [] }

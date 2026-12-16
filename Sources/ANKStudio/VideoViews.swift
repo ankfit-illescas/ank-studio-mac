@@ -58,8 +58,8 @@ struct VideoWorkspace: View {
     var body: some View {
         VSplitView {
             HSplitView {
-                BinView(p: p)
-                    .frame(minWidth: 220, idealWidth: 290, maxWidth: 460)
+                LeftPanel(p: p)
+                    .frame(minWidth: 240, idealWidth: 300, maxWidth: 460)
                 SourceMonitor(p: p)
                     .frame(minWidth: 280)
                 ProgramMonitor(p: p, t: p.transport)
@@ -373,5 +373,127 @@ struct ExportSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+    }
+}
+
+// MARK: - Panel izquierdo: Proyecto / Clip
+
+struct LeftPanel: View {
+    @ObservedObject var p: Project
+    @State private var tab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                Text("Proyecto").tag(0)
+                Text("Clip").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            if tab == 0 { BinView(p: p) } else { InspectorView(p: p) }
+        }
+        .background(Color(white: 0.12))
+    }
+}
+
+struct InspectorView: View {
+    @ObservedObject var p: Project
+
+    var body: some View {
+        let sel = p.selectedClips
+        if let c = sel.first {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(sel.count == 1 ? (p.media.first(where: { $0.id == c.mediaId })?.name ?? "Clip") : "\(sel.count) clips seleccionados")
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text("Duración en la secuencia: \(tc(c.length, fps: p.settings.fps))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    if sel.contains(where: { !$0.isAudioOnly }) || sel.contains(where: { $0.isAudioOnly }) {
+                        section("Velocidad") {
+                            HStack {
+                                Slider(value: Binding(get: { log10(c.speed) }, set: { p.setSpeed(pow(10, $0)) }),
+                                       in: -1...1,
+                                       onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+                                Text("\(Int((c.speed * 100).rounded())) %")
+                                    .font(.body.monospacedDigit())
+                                    .frame(width: 56, alignment: .trailing)
+                            }
+                            HStack(spacing: 6) {
+                                ForEach([25, 50, 100, 200, 400], id: \.self) { v in
+                                    Button("\(v) %") { p.setSpeed(Double(v) / 100) }
+                                        .controlSize(.small)
+                                }
+                            }
+                            Text("Menos de 100 % = cámara lenta. El sonido mantiene su tono.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if sel.contains(where: { $0.audioLane != nil }) {
+                        section("Audio") {
+                            HStack {
+                                Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                                Slider(value: Binding(get: { c.volume }, set: { v in p.modifySelected { $0.volume = v } }),
+                                       in: 0...1,
+                                       onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+                                Text("\(Int((c.volume * 100).rounded())) %")
+                                    .font(.body.monospacedDigit())
+                                    .frame(width: 48, alignment: .trailing)
+                            }
+                            fadeRow("Entrada suave", value: c.fadeIn) { v in p.modifySelected { $0.fadeIn = v } }
+                            fadeRow("Salida suave", value: c.fadeOut) { v in p.modifySelected { $0.fadeOut = v } }
+                        }
+                    }
+
+                    section("Audio y vídeo") {
+                        Button {
+                            p.toggleLink()
+                        } label: {
+                            Label(sel.contains(where: { $0.linkedAudio }) ? "Separar audio del vídeo" : "Vincular audio y vídeo",
+                                  systemImage: "link")
+                        }
+                        .help("⌘L")
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3").font(.system(size: 30, weight: .light))
+                Text("Selecciona un clip en la línea de tiempo\npara ajustar velocidad, volumen y fundidos.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func fadeRow(_ title: String, value: Double, set: @escaping (Double) -> Void) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Stepper(value: Binding(get: { value }, set: set), in: 0...10, step: 0.25) {
+                Text(value > 0 ? String(format: "%.2f s", value) : "no")
+                    .font(.body.monospacedDigit())
+            }
+        }
     }
 }

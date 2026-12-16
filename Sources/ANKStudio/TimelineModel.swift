@@ -20,8 +20,15 @@ struct Clip: Identifiable, Codable, Equatable {
     var inPoint: Double
     var outPoint: Double
     var linkedAudio: Bool
+    var speed: Double = 1
+    var volume: Double = 1
+    var fadeIn: Double = 0
+    var fadeOut: Double = 0
 
-    var length: Double { outPoint - inPoint }
+    /// Duración en la línea de tiempo (tiene en cuenta la velocidad).
+    var length: Double { (outPoint - inPoint) / speed }
+    /// Segundos de archivo que avanza por cada segundo de línea de tiempo.
+    func mediaTime(at t: Double) -> Double { inPoint + (t - start) * speed }
     var end: Double { start + length }
     var videoLane: Int? { isAudioOnly ? nil : track }
     var audioLane: Int? { (isAudioOnly || linkedAudio) ? track : nil }
@@ -30,6 +37,27 @@ struct Clip: Identifiable, Codable, Equatable {
         if let a = videoLane, a == o.videoLane { return true }
         if let a = audioLane, a == o.audioLane { return true }
         return false
+    }
+}
+
+extension Clip {
+    enum CodingKeys: String, CodingKey {
+        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        mediaId = try c.decode(UUID.self, forKey: .mediaId)
+        track = try c.decode(Int.self, forKey: .track)
+        isAudioOnly = try c.decode(Bool.self, forKey: .isAudioOnly)
+        start = try c.decode(Double.self, forKey: .start)
+        inPoint = try c.decode(Double.self, forKey: .inPoint)
+        outPoint = try c.decode(Double.self, forKey: .outPoint)
+        linkedAudio = try c.decode(Bool.self, forKey: .linkedAudio)
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+        fadeIn = try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0
+        fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0
     }
 }
 
@@ -63,8 +91,10 @@ enum ClipOps {
     static func split(_ c: Clip, at t: Double) -> [Clip] {
         guard t > c.start + eps, t < c.end - eps else { return [c] }
         var a = c
-        a.outPoint = c.inPoint + (t - c.start)
+        a.outPoint = c.mediaTime(at: t)
+        a.fadeOut = 0
         var b = c
+        b.fadeIn = 0
         b.id = UUID()
         b.start = t
         b.inPoint = a.outPoint
@@ -77,13 +107,13 @@ enum ClipOps {
         var out: [Clip] = []
         if a > c.start + eps {
             var l = c
-            l.outPoint = c.inPoint + (a - c.start)
+            l.outPoint = c.mediaTime(at: a)
             out.append(l)
         }
         if b < c.end - eps {
             var r = c
             if !out.isEmpty { r.id = UUID() }
-            r.inPoint = c.inPoint + (b - c.start)
+            r.inPoint = c.mediaTime(at: b)
             r.start = b
             out.append(r)
         }

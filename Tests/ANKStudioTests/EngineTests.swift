@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import CoreVideo
+import ImageIO
 @testable import ANKStudio
 
 /// Pruebas automáticas que se ejecutan en el Mac de GitHub en cada compilación.
@@ -142,5 +143,98 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(r.minY, 0, accuracy: 0.5)
         XCTAssertEqual(r.width, 1080, accuracy: 0.5)
         XCTAssertEqual(r.height, 1920, accuracy: 0.5)
+    }
+
+    func testSpeedSplitAndCodable() throws {
+        let m = UUID()
+        var a = Clip(mediaId: m, track: 0, isAudioOnly: false, start: 10, inPoint: 2, outPoint: 8, linkedAudio: true)
+        a.speed = 2
+        XCTAssertEqual(a.length, 3, accuracy: 1e-9)
+        let parts = ClipOps.split(a, at: 11)
+        XCTAssertEqual(parts[0].outPoint, 4, accuracy: 1e-9)
+        XCTAssertEqual(parts[1].inPoint, 4, accuracy: 1e-9)
+        XCTAssertEqual(parts[1].length, 2, accuracy: 1e-9)
+
+        // Proyectos antiguos (sin velocidad ni volumen) se siguen abriendo
+        let old = #"{"id":"\#(UUID().uuidString)","mediaId":"\#(m.uuidString)","track":0,"isAudioOnly":false,"start":0,"inPoint":0,"outPoint":3,"linkedAudio":true}"#
+        let dec = try JSONDecoder().decode(Clip.self, from: Data(old.utf8))
+        XCTAssertEqual(dec.speed, 1)
+        XCTAssertEqual(dec.volume, 1)
+        let round = try JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(a))
+        XCTAssertEqual(round, a)
+    }
+
+    func testSpeedAndAudioMixComposition() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ankstudio-sp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let src = dir.appendingPathComponent("v.mov")
+        try await Self.makeVideo(src)
+        let (item, lm) = try await MediaLoader.load(src)
+        var c = Clip(mediaId: item.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        c.speed = 2
+        var c2 = Clip(mediaId: item.id, track: 0, isAudioOnly: false, start: 1.5, inPoint: 0, outPoint: 1, linkedAudio: false)
+        c2.speed = 0.5
+        let built = CompositionBuilder.build(clips: [c, c2], loaded: [item.id: lm], settings: SeqSettings(width: 640, height: 360, fps: 30))
+        XCTAssertEqual(built.composition.duration.seconds, 3.5, accuracy: 0.05)
+        let out = dir.appendingPathComponent("o.mp4")
+        let s = try XCTUnwrap(AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetHighestQuality))
+        s.outputURL = out
+        s.outputFileType = .mp4
+        s.videoComposition = built.videoComposition
+        await s.export()
+        XCTAssertEqual(s.status, .completed, "\(String(describing: s.error))")
+    }
+
+    func testStillPhoto() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ankstudio-ph-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let png = dir.appendingPathComponent("foto.png")
+        let w = 1200, h = 1600
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.9, green: 0.2, blue: 0.1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let img = ctx.makeImage()!
+        let dest = CGImageDestinationCreateWithURL(png as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, img, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let t0 = Date()
+        let (item, lm) = try await MediaLoader.load(png)
+        print("Foto convertida en \(Date().timeIntervalSince(t0)) s")
+        XCTAssertTrue(item.isStill)
+        XCTAssertEqual(item.path, png.path)
+        XCTAssertEqual(item.width, 1200)
+        XCTAssertEqual(item.height, 1600)
+        XCTAssertEqual(item.duration, Double(StillMaker.seconds), accuracy: 0.5)
+        let size = (try? FileManager.default.attributesOfItem(atPath: lm.asset.url.path)[.size] as? Int) ?? 0
+        print("Tamaño del vídeo fijo: \(size / 1024) KB")
+        XCTAssertLessThan(size, 60_000_000)
+
+        // Foto de 5 s entre dos tramos, y exportación
+        let c = Clip(mediaId: item.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 5, linkedAudio: false)
+        let c2 = Clip(mediaId: item.id, track: 0, isAudioOnly: false, start: 5, inPoint: 137, outPoint: 139, linkedAudio: false)
+        let built = CompositionBuilder.build(clips: [c, c2], loaded: [item.id: lm], settings: SeqSettings(width: 1080, height: 1920, fps: 30))
+        XCTAssertEqual(built.composition.duration.seconds, 7, accuracy: 0.05)
+        let out = dir.appendingPathComponent("foto.mp4")
+        let s = try XCTUnwrap(AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetHighestQuality))
+        s.outputURL = out
+        s.outputFileType = .mp4
+        s.videoComposition = built.videoComposition
+        await s.export()
+        XCTAssertEqual(s.status, .completed, "\(String(describing: s.error))")
+
+        // Fotograma del medio: debe ser rojo
+        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: out))
+        let frame = try await gen.image(at: CMTime(seconds: 6, preferredTimescale: 600)).image
+        let px = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                           space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        px.draw(frame, in: CGRect(x: -CGFloat(frame.width) / 2, y: -CGFloat(frame.height) / 2,
+                                  width: CGFloat(frame.width), height: CGFloat(frame.height)))
+        let d = px.data!.assumingMemoryBound(to: UInt8.self)
+        XCTAssertGreaterThan(d[0], 180)
+        XCTAssertLessThan(d[2], 80)
     }
 }

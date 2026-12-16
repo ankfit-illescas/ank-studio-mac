@@ -5,6 +5,7 @@ import CoreGraphics
 struct BuiltComp {
     let composition: AVMutableComposition
     let videoComposition: AVMutableVideoComposition?
+    let audioMix: AVMutableAudioMix?
 }
 
 /// Convierte la línea de tiempo en una composición de AVFoundation (la reproduce y exporta el chip del Mac).
@@ -21,6 +22,7 @@ enum CompositionBuilder {
         var vt: [Int: AVMutableCompositionTrack] = [:]
         var at: [Int: AVMutableCompositionTrack] = [:]
         var vps: [VP] = []
+        var aps: [(clip: Clip, lane: Int)] = []
 
         for c in clips.sorted(by: { $0.start < $1.start }) {
             guard let lm = loaded[c.mediaId], c.length > 0.001 else { continue }
@@ -35,14 +37,15 @@ enum CompositionBuilder {
                 let t = at[lane] ?? comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
                 if let t {
                     at[lane] = t
-                    _ = insert(c, src, lm.audioRange, into: t)
+                    if insert(c, src, lm.audioRange, into: t) { aps.append((c, lane)) }
                 }
             }
         }
 
+        let mix = audioMix(at, aps)
         let total = comp.duration
         guard !vps.isEmpty, total.seconds > 0 else {
-            return BuiltComp(composition: comp, videoComposition: nil)
+            return BuiltComp(composition: comp, videoComposition: nil, audioMix: mix)
         }
 
         let W = CGFloat(settings.width), H = CGFloat(settings.height)
@@ -87,7 +90,35 @@ enum CompositionBuilder {
         vc.renderSize = CGSize(width: W, height: H)
         vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, settings.fps)))
         vc.instructions = instrs
-        return BuiltComp(composition: comp, videoComposition: vc)
+        return BuiltComp(composition: comp, videoComposition: vc, audioMix: mix)
+    }
+
+    /// Volumen por clip y fundidos de entrada/salida.
+    private static func audioMix(_ tracks: [Int: AVMutableCompositionTrack],
+                                 _ aps: [(clip: Clip, lane: Int)]) -> AVMutableAudioMix? {
+        guard !aps.isEmpty else { return nil }
+        let mix = AVMutableAudioMix()
+        var params: [AVMutableAudioMixInputParameters] = []
+        for (lane, track) in tracks {
+            let pr = AVMutableAudioMixInputParameters(track: track)
+            for p in aps.filter({ $0.lane == lane }).sorted(by: { $0.clip.start < $1.clip.start }) {
+                let c = p.clip
+                let v = Float(max(0, min(1, c.volume)))
+                let fi = min(max(0, c.fadeIn), c.length / 2)
+                let fo = min(max(0, c.fadeOut), c.length / 2)
+                if fi > 0.01 {
+                    pr.setVolumeRamp(fromStartVolume: 0, toEndVolume: v, timeRange: CMTimeRange(start: cm(c.start), duration: cm(fi)))
+                } else {
+                    pr.setVolume(v, at: cm(c.start))
+                }
+                if fo > 0.01 {
+                    pr.setVolumeRamp(fromStartVolume: v, toEndVolume: 0, timeRange: CMTimeRange(start: cm(c.end - fo), duration: cm(fo)))
+                }
+            }
+            params.append(pr)
+        }
+        mix.inputParameters = params
+        return mix
     }
 
     private static func insert(_ c: Clip, _ src: AVAssetTrack, _ avail: CMTimeRange,
@@ -98,13 +129,20 @@ enum CompositionBuilder {
             e = CMTimeMinimum(e, avail.end)
         }
         guard e > s else { return false }
-        let at = cm(c.start + (s.seconds - c.inPoint))
+        let speed = max(0.01, c.speed)
+        var at = cm(c.start + (s.seconds - c.inPoint) / speed)
         let trackEnd = t.segments.isEmpty ? CMTime.zero : t.timeRange.end
+        if at < trackEnd && (trackEnd - at).seconds < 0.05 { at = trackEnd }
         if at > trackEnd {
             t.insertEmptyTimeRange(CMTimeRange(start: trackEnd, end: at))
         }
         do {
-            try t.insertTimeRange(CMTimeRange(start: s, end: e), of: src, at: at)
+            let srcRange = CMTimeRange(start: s, end: e)
+            try t.insertTimeRange(srcRange, of: src, at: at)
+            if abs(speed - 1) > 1e-4 {
+                t.scaleTimeRange(CMTimeRange(start: at, duration: srcRange.duration),
+                                 toDuration: cm(srcRange.duration.seconds / speed))
+            }
             return true
         } catch {
             return false

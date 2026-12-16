@@ -2,6 +2,9 @@ import Foundation
 import AVFoundation
 import AppKit
 import CoreMedia
+import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - Utilidades de tiempo
 
@@ -33,7 +36,27 @@ struct MediaItem: Identifiable, Codable, Equatable {
     var width: Double = 0
     var height: Double = 0
     var fps: Double = 0
+    var isStill = false
     var url: URL { URL(fileURLWithPath: path) }
+}
+
+extension MediaItem {
+    enum CodingKeys: String, CodingKey {
+        case id, path, name, duration, hasVideo, hasAudio, width, height, fps, isStill
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        path = try c.decode(String.self, forKey: .path)
+        name = try c.decode(String.self, forKey: .name)
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 0
+        hasVideo = try c.decodeIfPresent(Bool.self, forKey: .hasVideo) ?? false
+        hasAudio = try c.decodeIfPresent(Bool.self, forKey: .hasAudio) ?? false
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        isStill = try c.decodeIfPresent(Bool.self, forKey: .isStill) ?? false
+    }
 }
 
 /// Pistas ya cargadas de un archivo, listas para montar en la composición.
@@ -53,7 +76,24 @@ struct LoadError: LocalizedError {
 }
 
 enum MediaLoader {
+    static func isImage(_ url: URL) -> Bool {
+        guard let t = UTType(filenameExtension: url.pathExtension.lowercased()) else { return false }
+        return t.conforms(to: .image)
+    }
+
     static func load(_ url: URL, id: UUID? = nil, name: String? = nil) async throws -> (MediaItem, LoadedMedia) {
+        if isImage(url) {
+            let mov = try await StillMaker.make(url)
+            var (item, lm) = try await loadAV(mov, id: id, name: name ?? url.deletingPathExtension().lastPathComponent)
+            item.path = url.path
+            item.isStill = true
+            item.fps = 30
+            return (item, lm)
+        }
+        return try await loadAV(url, id: id, name: name)
+    }
+
+    private static func loadAV(_ url: URL, id: UUID?, name: String?) async throws -> (MediaItem, LoadedMedia) {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let dur = try await asset.load(.duration).seconds
         let vts = try await asset.loadTracks(withMediaType: .video)
@@ -83,6 +123,86 @@ enum MediaLoader {
             throw LoadError(errorDescription: "no tiene vídeo ni audio que se pueda usar")
         }
         return (item, lm)
+    }
+}
+
+// MARK: - Fotos
+
+/// Convierte una foto en un vídeo fijo (ligerísimo) para poder montarla en la línea de tiempo.
+enum StillMaker {
+    static let seconds = 300
+
+    static func cacheDir() throws -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("ANK Studio/Fotos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func make(_ url: URL) async throws -> URL {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let key = Insecure.MD5.hash(data: Data("\(url.path)|\(mtime)|v1".utf8)).map { String(format: "%02x", $0) }.joined()
+        let out = try cacheDir().appendingPathComponent(key + ".mov")
+        if FileManager.default.fileExists(atPath: out.path) { return out }
+
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 3840
+        ]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            throw LoadError(errorDescription: "no se pudo leer la imagen")
+        }
+        let w = max(2, img.width & ~1), h = max(2, img.height & ~1)
+
+        var pbOut: CVPixelBuffer?
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pbOut)
+        guard let pb = pbOut else { throw LoadError(errorDescription: "sin memoria para la imagen") }
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
+                               bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        let tmp = out.deletingPathExtension().appendingPathExtension("tmp.mov")
+        try? FileManager.default.removeItem(at: tmp)
+        let writer = try AVAssetWriter(outputURL: tmp, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: w,
+            AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoMaxKeyFrameIntervalKey: 60,
+                AVVideoExpectedSourceFrameRateKey: 1,
+                AVVideoAverageBitRateKey: 40_000_000
+            ]
+        ])
+        input.expectsMediaDataInRealTime = false
+        let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? LoadError(errorDescription: "no se pudo preparar la foto") }
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<seconds {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            ad.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 1))
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(seconds), timescale: 1))
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw writer.error ?? LoadError(errorDescription: "no se pudo convertir la foto")
+        }
+        try? FileManager.default.removeItem(at: out)
+        try FileManager.default.moveItem(at: tmp, to: out)
+        return out
     }
 }
 

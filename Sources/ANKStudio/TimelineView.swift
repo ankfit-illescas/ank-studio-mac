@@ -120,8 +120,9 @@ final class TimelineNSView: NSView {
         let names = Dictionary(uniqueKeysWithValues: project.media.map { ($0.id, $0.name) })
         for c in project.clips {
             let sel = project.selection.contains(c.id)
-            if let r = videoRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawVideoClip(c, r, sel, names[c.mediaId] ?? "") }
-            if let r = audioRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawAudioClip(c, r, sel, c.isAudioOnly ? (names[c.mediaId] ?? "") : "") }
+            let label = (names[c.mediaId] ?? "") + (abs(c.speed - 1) > 1e-3 ? "  ·  \(Int((c.speed * 100).rounded())) %" : "")
+            if let r = videoRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawVideoClip(c, r, sel, label) }
+            if let r = audioRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawAudioClip(c, r, sel, c.isAudioOnly ? label : "") }
         }
         if let g = ghost {
             let w = CGFloat(g.length * project.pps)
@@ -168,7 +169,7 @@ final class TimelineNSView: NSView {
             let visMax = min(r.maxX, bounds.width)
             var xx = r.minX + floor((visMin - r.minX) / tw) * tw
             while xx < visMax {
-                let mt = c.inPoint + Double(xx - r.minX) / project.pps
+                let mt = c.inPoint + Double(xx - r.minX) / project.pps * c.speed
                 let idx = max(0, min(imgs.count - 1, Int(mt / step)))
                 imgs[idx].draw(in: NSRect(x: xx, y: r.minY + 16, width: tw, height: th), from: .zero,
                                operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -194,15 +195,15 @@ final class TimelineNSView: NSView {
             let wave = NSBezierPath()
             var xx = max(r.minX, Self.header)
             let end = min(r.maxX, bounds.width)
-            let span = max(1, Int(ceil(1.5 / project.pps * Double(Waveform.perSecond))))
+            let span = max(1, Int(ceil(1.5 / project.pps * c.speed * Double(Waveform.perSecond))))
             while xx < end {
-                let mt = c.inPoint + Double(xx - r.minX) / project.pps
+                let mt = c.inPoint + Double(xx - r.minX) / project.pps * c.speed
                 let i0 = max(0, Int(mt * Double(Waveform.perSecond)))
                 var m: Float = 0
                 if i0 < w.count {
                     for i in i0..<min(w.count, i0 + span) where w[i] > m { m = w[i] }
                 }
-                let h = max(0.5, CGFloat(m) * amp)
+                let h = max(0.5, CGFloat(m * Float(c.volume)) * amp)
                 wave.move(to: NSPoint(x: xx, y: mid - h))
                 wave.line(to: NSPoint(x: xx, y: mid + h))
                 xx += 1.5
@@ -211,6 +212,19 @@ final class TimelineNSView: NSView {
             wave.lineWidth = 1
             wave.stroke()
         }
+        // Fundidos de audio
+        let fades = NSBezierPath()
+        if c.fadeIn > 0.01 {
+            fades.move(to: NSPoint(x: r.minX, y: r.maxY))
+            fades.line(to: NSPoint(x: r.minX + CGFloat(min(c.fadeIn, c.length / 2) * project.pps), y: r.minY))
+        }
+        if c.fadeOut > 0.01 {
+            fades.move(to: NSPoint(x: r.maxX - CGFloat(min(c.fadeOut, c.length / 2) * project.pps), y: r.minY))
+            fades.line(to: NSPoint(x: r.maxX, y: r.maxY))
+        }
+        NSColor.systemYellow.setStroke()
+        fades.lineWidth = 1.5
+        fades.stroke()
         drawLabel(name, in: r)
         NSGraphicsContext.restoreGraphicsState()
         (sel ? selColor : NSColor(white: 1, alpha: 0.22)).setStroke()
@@ -436,16 +450,17 @@ final class TimelineNSView: NSView {
         let edge = drag == .trimStart ? o.start + dt : o.end + dt
         if let d = snapDelta(edges: [edge], exclude: [o.id]) { dt += d }
         var c = o
+        let sp = o.speed
         if drag == .trimStart {
-            dt = max(dt, -o.inPoint)
+            dt = max(dt, -o.inPoint / sp)
             dt = max(dt, -o.start)
             dt = min(dt, o.length - minLen)
             c.start = o.start + dt
-            c.inPoint = o.inPoint + dt
+            c.inPoint = o.inPoint + dt * sp
         } else {
-            dt = min(dt, m.duration - o.outPoint)
+            dt = min(dt, (m.duration - o.outPoint) / sp)
             dt = max(dt, -(o.length - minLen))
-            c.outPoint = o.outPoint + dt
+            c.outPoint = o.outPoint + dt * sp
         }
         var nc = origClips
         nc[idx] = c
@@ -497,6 +512,7 @@ final class TimelineNSView: NSView {
         menu.addItem(withTitle: "Cortar en el cabezal", action: #selector(menuCut), keyEquivalent: "")
         menu.addItem(withTitle: "Eliminar", action: #selector(menuDelete), keyEquivalent: "")
         menu.addItem(withTitle: "Eliminar y cerrar hueco", action: #selector(menuRipple), keyEquivalent: "")
+        menu.addItem(withTitle: "Separar / vincular audio", action: #selector(menuLink), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Abrir en el visor de origen", action: #selector(menuSource), keyEquivalent: "")
         for item in menu.items { item.target = self }
@@ -506,6 +522,7 @@ final class TimelineNSView: NSView {
     @objc private func menuCut() { project.cutAtPlayhead() }
     @objc private func menuDelete() { project.deleteSelected(ripple: false) }
     @objc private func menuRipple() { project.deleteSelected(ripple: true) }
+    @objc private func menuLink() { project.toggleLink() }
     @objc private func menuSource() {
         guard let id = project.selection.first, let c = project.clips.first(where: { $0.id == id }),
               let m = project.media.first(where: { $0.id == c.mediaId }) else { return }
@@ -560,7 +577,7 @@ final class TimelineNSView: NSView {
         var lane = audio ? 0 : project.targetV
         if let l = laneAt(p.y) { lane = (l.audio == audio || !audio) ? l.index : lane }
         lane = max(0, min((audio ? Project.aCount : Project.vCount) - 1, lane))
-        ghost = (start, m.duration, lane, audio)
+        ghost = (start, m.isStill ? 5 : m.duration, lane, audio)
         needsDisplay = true
     }
 
@@ -597,7 +614,7 @@ final class TimelineNSView: NSView {
             for u in urls {
                 if let m = await project.importOne(u) {
                     project.place(m, at: cursor, track: m.hasVideo ? project.targetV : 0)
-                    cursor += m.duration
+                    cursor += m.isStill ? 5 : m.duration
                 }
             }
         }

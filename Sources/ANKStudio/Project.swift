@@ -110,6 +110,8 @@ final class Project: ObservableObject {
                                              hiddenV: hiddenV, mutedA: mutedA)
         let item = AVPlayerItem(asset: built.composition)
         item.videoComposition = built.videoComposition
+        item.audioMix = built.audioMix
+        item.audioTimePitchAlgorithm = .spectral
         item.seekingWaitsForVideoCompositionRendering = true
         player.replaceCurrentItem(with: item)
         player.seek(to: cm(transport.time), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -234,8 +236,8 @@ final class Project: ObservableObject {
         let p = NSOpenPanel()
         p.allowsMultipleSelection = true
         p.canChooseDirectories = false
-        p.allowedContentTypes = [.movie, .audio]
-        p.message = "Elige vídeos o audios para el proyecto"
+        p.allowedContentTypes = [.movie, .audio, .image]
+        p.message = "Elige vídeos, audios o fotos para el proyecto"
         if p.runModal() == .OK { importURLs(p.urls) }
     }
 
@@ -248,6 +250,7 @@ final class Project: ObservableObject {
     @discardableResult
     func importOne(_ url: URL, id: UUID? = nil, name: String? = nil) async -> MediaItem? {
         if id == nil, let existing = media.first(where: { $0.path == url.path }) { return existing }
+        if MediaLoader.isImage(url) { message = "Preparando foto «\(url.lastPathComponent)»…" }
         do {
             let (item, lm) = try await MediaLoader.load(url, id: id, name: name)
             loaded[item.id] = lm
@@ -280,7 +283,7 @@ final class Project: ObservableObject {
 
     func makeClip(_ m: MediaItem, at t: Double, track: Int, inP: Double? = nil, outP: Double? = nil) -> Clip {
         let i = max(0, inP ?? 0)
-        let o = min(m.duration, outP ?? m.duration)
+        let o = min(m.duration, outP ?? (m.isStill ? i + 5 : m.duration))
         let maxTrack = (m.hasVideo ? Project.vCount : Project.aCount) - 1
         return Clip(mediaId: m.id, track: max(0, min(maxTrack, track)), isAudioOnly: !m.hasVideo,
                     start: max(0, t), inPoint: i, outPoint: max(i + 0.01, o), linkedAudio: m.hasVideo && m.hasAudio)
@@ -326,13 +329,102 @@ final class Project: ObservableObject {
 
     func selectAll() { selection = Set(clips.map(\.id)) }
 
+    // MARK: Ajustes de clip (panel «Clip»)
+
+    private var liveSnapshot: [Clip]?
+
+    var selectedClips: [Clip] { clips.filter { selection.contains($0.id) } }
+
+    /// Empieza un cambio continuo (deslizador): un solo paso de deshacer al terminar.
+    func beginLive() {
+        if liveSnapshot == nil { liveSnapshot = clips }
+    }
+
+    func endLive() {
+        guard let before = liveSnapshot else { return }
+        liveSnapshot = nil
+        var c = clips
+        ClipOps.resolveOverlaps(&c, priority: selection)
+        clips = c
+        if before != clips { pushUndo(before) }
+    }
+
+    func modifySelected(_ f: (inout Clip) -> Void) {
+        let sel = selection
+        if liveSnapshot != nil {
+            var c = clips
+            for i in c.indices where sel.contains(c[i].id) { f(&c[i]) }
+            clips = c
+        } else {
+            edit { c in
+                for i in c.indices where sel.contains(c[i].id) { f(&c[i]) }
+                ClipOps.resolveOverlaps(&c, priority: sel)
+            }
+        }
+    }
+
+    func setSpeed(_ v: Double) {
+        let sp = max(0.1, min(10, v))
+        modifySelected { $0.speed = sp }
+    }
+
+    /// Separa el audio del vídeo (o los vuelve a unir si eliges un vídeo y su audio).
+    func toggleLink() {
+        let sel = selectedClips
+        if sel.count == 2,
+           let v = sel.first(where: { !$0.isAudioOnly && !$0.linkedAudio }),
+           let a = sel.first(where: { $0.isAudioOnly }),
+           v.mediaId == a.mediaId, abs(v.start - a.start) < 0.02, abs(v.inPoint - a.inPoint) < 0.02,
+           abs(v.length - a.length) < 0.02, media.first(where: { $0.id == v.mediaId })?.hasAudio == true {
+            edit { c in
+                c.removeAll { $0.id == a.id }
+                if let i = c.firstIndex(where: { $0.id == v.id }) {
+                    c[i].linkedAudio = true
+                    c[i].track = a.track
+                    c[i].volume = a.volume
+                    c[i].fadeIn = a.fadeIn
+                    c[i].fadeOut = a.fadeOut
+                }
+                ClipOps.resolveOverlaps(&c, priority: [v.id])
+            }
+            selection = [v.id]
+            message = "Audio y vídeo vinculados."
+            return
+        }
+        let linked = sel.filter { !$0.isAudioOnly && $0.linkedAudio }
+        guard !linked.isEmpty else {
+            message = "Elige un clip de vídeo con sonido para separar el audio."
+            return
+        }
+        var newSel = Set<UUID>()
+        edit { c in
+            for v in linked {
+                guard let i = c.firstIndex(where: { $0.id == v.id }) else { continue }
+                c[i].linkedAudio = false
+                var a = v
+                a.id = UUID()
+                a.isAudioOnly = true
+                a.linkedAudio = false
+                c.append(a)
+                newSel.insert(v.id)
+                newSel.insert(a.id)
+            }
+        }
+        selection = newSel
+        message = "Audio separado: ya puedes moverlo por su cuenta."
+    }
+
     // MARK: Visor de origen
 
     func openSource(_ m: MediaItem) {
         sourceMedia = m
         sourceIn = nil
         sourceOut = nil
-        sourcePlayer.replaceCurrentItem(with: AVPlayerItem(url: m.url))
+        if let lm = loaded[m.id] {
+            sourcePlayer.replaceCurrentItem(with: AVPlayerItem(asset: lm.asset))
+        } else {
+            sourcePlayer.replaceCurrentItem(with: AVPlayerItem(url: m.url))
+        }
     }
 
     func markSource(in isIn: Bool) {
@@ -344,8 +436,9 @@ final class Project: ObservableObject {
 
     func sourceToTimeline(insert: Bool) {
         guard let m = sourceMedia else { return }
-        var i = sourceIn ?? 0, o = sourceOut ?? m.duration
-        if o <= i + 0.02 { i = 0; o = m.duration }
+        let full = m.isStill ? 5 : m.duration
+        var i = sourceIn ?? 0, o = sourceOut ?? (m.isStill ? i + 5 : m.duration)
+        if o <= i + 0.02 { i = 0; o = full }
         let t = transport.time
         place(m, at: t, track: m.hasVideo ? targetV : 0, inP: i, outP: o, insert: insert)
         seek(t + (o - i))
@@ -436,6 +529,8 @@ final class Project: ObservableObject {
         s.outputURL = url
         s.outputFileType = fmt.fileType
         s.videoComposition = built.videoComposition
+        s.audioMix = built.audioMix
+        s.audioTimePitchAlgorithm = .spectral
         s.shouldOptimizeForNetworkUse = fmt != .prores
         player.pause()
         exportSession = s
@@ -496,6 +591,7 @@ final class Project: ObservableObject {
         }
 
         if mods.contains(.command) {
+            if ch == "l" && !mods.contains(.shift) { toggleLink(); return true }
             if ch == "a" {
                 if mods.contains(.shift) { selection = [] } else { selectAll() }
                 return true
