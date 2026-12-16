@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "ANKStudio",
             path: "Sources/ANKStudio"
+        ),
+        .testTarget(
+            name: "ANKStudioTests",
+            dependencies: ["ANKStudio"],
+            path: "Tests/ANKStudioTests"
         )
     ]
 )

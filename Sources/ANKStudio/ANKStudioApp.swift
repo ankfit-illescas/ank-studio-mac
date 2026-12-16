@@ -7,11 +7,49 @@ struct ANKStudioApp: App {
 
     var body: some Scene {
         WindowGroup("ANK Studio") {
-            RootView()
-                .frame(minWidth: 1100, minHeight: 700)
+            RootView(p: Project.shared)
+                .frame(minWidth: 1100, minHeight: 720)
                 .preferredColorScheme(.dark)
         }
-        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Nuevo proyecto") { Project.shared.newProject() }
+                    .keyboardShortcut("n")
+                Button("Abrir proyecto…") { Project.shared.openDialog() }
+                    .keyboardShortcut("o")
+                Divider()
+                Button("Importar medios…") { Project.shared.importDialog() }
+                    .keyboardShortcut("i")
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Guardar") { Project.shared.save(as: false) }
+                    .keyboardShortcut("s")
+                Button("Guardar como…") { Project.shared.save(as: true) }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
+                Button("Exportar vídeo…") { Project.shared.showExport = true }
+                    .keyboardShortcut("m")
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Deshacer") { Project.shared.undoAction() }
+                    .keyboardShortcut("z")
+                Button("Rehacer") { Project.shared.redoAction() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandMenu("Secuencia") {
+                Button("Cortar en el cabezal") { Project.shared.cutAtPlayhead() }
+                    .keyboardShortcut("k")
+                Button("Eliminar selección  (⌫)") { Project.shared.deleteSelected(ripple: false) }
+                Button("Eliminar y cerrar hueco  (⇧⌫)") { Project.shared.deleteSelected(ripple: true) }
+                Divider()
+                Button("Seleccionar todo  (⌘A)") { Project.shared.selectAll() }
+                Button("Deseleccionar  (⇧⌘A)") { Project.shared.selection = [] }
+                Divider()
+                Button("Acercar  (+)") { Project.shared.zoomAroundPlayhead(1.5) }
+                Button("Alejar  (-)") { Project.shared.zoomAroundPlayhead(1 / 1.5) }
+                Button("Ver toda la secuencia") { Project.shared.fit() }
+            }
+        }
     }
 }
 
@@ -19,7 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        Project.shared.installKeys()
     }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
@@ -38,53 +78,50 @@ enum Workspace: String, CaseIterable, Identifiable {
 }
 
 struct RootView: View {
-    @State private var ws: Workspace = .video
+    @ObservedObject var p: Project
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 18) {
+            HStack(spacing: 14) {
                 Text("ANK STUDIO")
-                    .font(.system(size: 15, weight: .black))
+                    .font(.system(size: 14, weight: .black))
                     .tracking(2)
+                    .padding(.trailing, 6)
                 ForEach(Workspace.allCases) { w in
                     Button {
-                        ws = w
+                        p.workspace = w
                     } label: {
                         Label(w.rawValue, systemImage: w.icon)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(ws == w ? Color.white.opacity(0.14) : .clear)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(p.workspace == w ? Color.white.opacity(0.14) : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text("Versión nativa · en construcción")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let u = p.fileURL {
+                    Text(u.deletingPathExtension().lastPathComponent).foregroundStyle(.secondary)
+                }
             }
-            .padding(.leading, 80).padding(.trailing, 16).padding(.vertical, 10)
-            .background(Color(white: 0.09))
-
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color(white: 0.08))
             Divider()
-
-            ZStack {
-                Color(white: 0.13)
-                VStack(spacing: 12) {
-                    Image(systemName: ws.icon).font(.system(size: 54, weight: .light))
-                    Text(ws.rawValue).font(.title2.bold())
-                    Text("Base nativa funcionando en \(machineDescription())")
-                        .foregroundStyle(.secondary)
+            switch p.workspace {
+            case .video:
+                VideoWorkspace(p: p)
+            case .foto, .historias:
+                ZStack {
+                    Color(white: 0.13)
+                    VStack(spacing: 12) {
+                        Image(systemName: p.workspace.icon).font(.system(size: 54, weight: .light))
+                        Text(p.workspace.rawValue).font(.title2.bold())
+                        Text("Esta parte llega en las siguientes fases de la versión nativa.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
-    }
-
-    private func machineDescription() -> String {
-        #if arch(arm64)
-        let arch = "chip Apple"
-        #else
-        let arch = "Intel"
-        #endif
-        let ram = ProcessInfo.processInfo.physicalMemory / 1_073_741_824
-        return "\(arch) · \(ram) GB RAM · \(ProcessInfo.processInfo.activeProcessorCount) núcleos"
     }
 }
