@@ -14,13 +14,19 @@ final class Transport: ObservableObject {
 @MainActor
 final class Project: ObservableObject {
     static let shared = Project()
-    static let vCount = 3
-    static let aCount = 3
+    static let vCount = Lanes.video
+    static let aCount = Lanes.audio
     static let fpsChoices = [24, 25, 30, 50, 60]
 
     @Published var workspace: Workspace = .video
     @Published var media: [MediaItem] = []
-    @Published var clips: [Clip] = [] { didSet { if !interacting { scheduleRebuild() } } }
+    @Published var clips: [Clip] = [] {
+        didSet {
+            RenderStore.shared.set(clips)
+            guard !interacting else { return }
+            if clips.map(\.structural) == oldValue.map(\.structural) { refreshFrame() } else { scheduleRebuild() }
+        }
+    }
     @Published var settings = SeqSettings() { didSet { if settings != oldValue { scheduleRebuild() } } }
     @Published var selection: Set<UUID> = []
     @Published var tool: Tool = .select
@@ -116,6 +122,13 @@ final class Project: ObservableObject {
         player.replaceCurrentItem(with: item)
         player.seek(to: cm(transport.time), toleranceBefore: .zero, toleranceAfter: .zero)
         if rate != 0 { player.rate = rate }
+    }
+
+    /// Vuelve a dibujar el fotograma actual (al cambiar un efecto con el vídeo en pausa).
+    func refreshFrame() {
+        guard player.rate == 0, let item = player.currentItem, let vc = item.videoComposition,
+              let copy = vc.mutableCopy() as? AVVideoComposition else { return }
+        item.videoComposition = copy
     }
 
     func seek(_ t: Double) {
@@ -360,6 +373,43 @@ final class Project: ObservableObject {
                 for i in c.indices where sel.contains(c[i].id) { f(&c[i]) }
                 ClipOps.resolveOverlaps(&c, priority: sel)
             }
+        }
+    }
+
+    var primaryClip: Clip? { selectedClips.min(by: { $0.start < $1.start }) }
+
+    func modifyClip(_ id: UUID, _ f: (inout Clip) -> Void) {
+        if liveSnapshot != nil {
+            var c = clips
+            if let i = c.firstIndex(where: { $0.id == id }) { f(&c[i]) }
+            clips = c
+        } else {
+            edit { c in
+                if let i = c.firstIndex(where: { $0.id == id }) { f(&c[i]) }
+            }
+        }
+    }
+
+    func addEffect(_ kind: EffectKind) {
+        let targets = selectedClips.filter { !$0.isAudioOnly }
+        guard !targets.isEmpty else {
+            message = "Selecciona primero uno o varios clips de vídeo en la línea de tiempo."
+            return
+        }
+        modifySelected { if !$0.isAudioOnly { $0.effects.append(Effect(kind: kind)) } }
+        message = "«\(kind.name)» añadido a \(targets.count) clip(s)."
+    }
+
+    func setTransition(in isIn: Bool, _ kind: TransitionKind?, duration: Double? = nil) {
+        guard selectedClips.contains(where: { !$0.isAudioOnly }) else {
+            message = "Selecciona primero uno o varios clips de vídeo en la línea de tiempo."
+            return
+        }
+        modifySelected { c in
+            guard !c.isAudioOnly else { return }
+            let cur = isIn ? c.transIn : c.transOut
+            let tr = kind.map { Transition(kind: $0, duration: duration ?? cur?.duration ?? 1) }
+            if isIn { c.transIn = tr } else { c.transOut = tr }
         }
     }
 

@@ -8,7 +8,8 @@ import ImageIO
 final class EngineTests: XCTestCase {
 
     /// Crea un vídeo de prueba (con fotogramas de colores) sin necesidad de archivos externos.
-    static func makeVideo(_ url: URL, w: Int = 640, h: Int = 360, seconds: Int = 3, fps: Int = 30) async throws {
+    static func makeVideo(_ url: URL, w: Int = 640, h: Int = 360, seconds: Int = 3, fps: Int = 30,
+                          top: (UInt8, UInt8, UInt8)? = nil, bottom: (UInt8, UInt8, UInt8)? = nil) async throws {
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -27,7 +28,20 @@ final class EngineTests: XCTestCase {
             CVPixelBufferPoolCreatePixelBuffer(nil, ad.pixelBufferPool!, &pb)
             let buf = pb!
             CVPixelBufferLockBaseAddress(buf, [])
-            memset(CVPixelBufferGetBaseAddress(buf), Int32((i * 7) % 255), CVPixelBufferGetBytesPerRow(buf) * h)
+            if let top {
+                let bot = bottom ?? top
+                let bpr = CVPixelBufferGetBytesPerRow(buf)
+                let base = CVPixelBufferGetBaseAddress(buf)!.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<h {
+                    let c = y < h / 2 ? top : bot
+                    for x in 0..<w {
+                        let o = y * bpr + x * 4
+                        base[o] = c.2; base[o + 1] = c.1; base[o + 2] = c.0; base[o + 3] = 255
+                    }
+                }
+            } else {
+                memset(CVPixelBufferGetBaseAddress(buf), Int32((i * 7) % 255), CVPixelBufferGetBytesPerRow(buf) * h)
+            }
             CVPixelBufferUnlockBaseAddress(buf, [])
             ad.append(buf, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps)))
         }
@@ -236,5 +250,158 @@ final class EngineTests: XCTestCase {
         let d = px.data!.assumingMemoryBound(to: UInt8.self)
         XCTAssertGreaterThan(d[0], 180)
         XCTAssertLessThan(d[2], 80)
+    }
+
+    // MARK: Motor de efectos
+
+    /// Color (R,G,B) en un punto de la imagen (fx, fy desde arriba-izquierda, 0…1).
+    static func sample(_ img: CGImage, _ fx: Double, _ fy: Double) -> (Int, Int, Int) {
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let W = Double(img.width), H = Double(img.height)
+        ctx.interpolationQuality = .none
+        ctx.draw(img, in: CGRect(x: 0.5 - W * fx, y: 0.5 - H * (1 - fy), width: W, height: H))
+        let d = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        return (Int(d[0]), Int(d[1]), Int(d[2]))
+    }
+
+    static func frame(_ b: BuiltComp, at t: Double) async throws -> CGImage {
+        let gen = AVAssetImageGenerator(asset: b.composition)
+        gen.videoComposition = b.videoComposition
+        gen.requestedTimeToleranceBefore = .zero
+        gen.requestedTimeToleranceAfter = .zero
+        return try await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)).image
+    }
+
+    func loadColor(_ name: String, top: (UInt8, UInt8, UInt8), bottom: (UInt8, UInt8, UInt8)? = nil) async throws -> (MediaItem, LoadedMedia) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ankfx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(name + ".mov")
+        try await Self.makeVideo(url, top: top, bottom: bottom)
+        return try await MediaLoader.load(url)
+    }
+
+    func testOrientationAndOpacity() async throws {
+        let (m, lm) = try await loadColor("rojoazul", top: (230, 20, 20), bottom: (20, 20, 230))
+        var c = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        var b = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st)
+        var img = try await Self.frame(b, at: 1)
+        let top = Self.sample(img, 0.5, 0.2), bot = Self.sample(img, 0.5, 0.8)
+        print("arriba \(top) abajo \(bot)")
+        XCTAssertGreaterThan(top.0, 180); XCTAssertLessThan(top.2, 80)
+        XCTAssertGreaterThan(bot.2, 180); XCTAssertLessThan(bot.0, 80)
+
+        c.motion.opacity = 0.5
+        b = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st)
+        img = try await Self.frame(b, at: 1)
+        let half = Self.sample(img, 0.5, 0.2)
+        print("50 % opacidad: \(half)")
+        XCTAssertGreaterThan(half.0, 90); XCTAssertLessThan(half.0, 165)
+
+        // Escala al 50 %: la esquina queda negra y el centro mantiene el color
+        c.motion = Motion(scale: 0.5)
+        b = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st)
+        img = try await Self.frame(b, at: 1)
+        let corner = Self.sample(img, 0.05, 0.05), mid = Self.sample(img, 0.5, 0.4)
+        XCTAssertLessThan(corner.0 + corner.1 + corner.2, 30)
+        XCTAssertGreaterThan(mid.0, 180)
+    }
+
+    func testTemperatureAndBW() async throws {
+        let (m, lm) = try await loadColor("gris", top: (128, 128, 128))
+        var c = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        var e = Effect(kind: .color)
+        e.values["temperatura"] = 1
+        c.effects = [e]
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        let img = try await Self.frame(CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st), at: 1)
+        let px = Self.sample(img, 0.5, 0.5)
+        print("cálido: \(px)")
+        XCTAssertGreaterThan(px.0, px.2 + 10, "temperatura +1 debe ser más cálida (más rojo que azul)")
+
+        let (m2, lm2) = try await loadColor("rojo", top: (230, 30, 30))
+        var c2 = Clip(mediaId: m2.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        c2.effects = [Effect(kind: .bw)]
+        let img2 = try await Self.frame(CompositionBuilder.build(clips: [c2], loaded: [m2.id: lm2], settings: st), at: 1)
+        let g = Self.sample(img2, 0.5, 0.5)
+        XCTAssertLessThan(abs(g.0 - g.2), 12, "blanco y negro: \(g)")
+    }
+
+    func testAllEffectsRenderAndExport() async throws {
+        let (m, lm) = try await loadColor("mix", top: (200, 120, 40), bottom: (30, 90, 200))
+        var c = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        c.effects = EffectKind.allCases.map { Effect(kind: $0) }
+        c.motion = Motion(scale: 1.1, x: 0.05, y: -0.05, rotation: 5, opacity: 0.9)
+        let st = SeqSettings(width: 1280, height: 720, fps: 30)
+        let b = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st)
+        for t in [0.1, 0.9, 1.7, 2.5] {
+            let img = try await Self.frame(b, at: t)
+            XCTAssertEqual(img.width, 1280)
+        }
+        // Cada efecto por separado
+        for k in EffectKind.allCases {
+            var ck = c
+            ck.effects = [Effect(kind: k)]
+            ck.motion = Motion()
+            _ = try await Self.frame(CompositionBuilder.build(clips: [ck], loaded: [m.id: lm], settings: st), at: 1.2)
+        }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("fx-\(UUID().uuidString).mp4")
+        let s = try XCTUnwrap(AVAssetExportSession(asset: b.composition, presetName: AVAssetExportPresetHighestQuality))
+        s.outputURL = out
+        s.outputFileType = .mp4
+        s.videoComposition = b.videoComposition
+        let t0 = Date()
+        await s.export()
+        print("Exportación con todos los efectos (3 s, 720p): \(Date().timeIntervalSince(t0)) s")
+        XCTAssertEqual(s.status, .completed, "\(String(describing: s.error))")
+    }
+
+    func testTransitions() async throws {
+        let (r, lr) = try await loadColor("rojo", top: (230, 20, 20))
+        let (bl, lb) = try await loadColor("azul", top: (20, 20, 230))
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        let a = Clip(mediaId: r.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 2, linkedAudio: false)
+        var b = Clip(mediaId: bl.id, track: 0, isAudioOnly: false, start: 2, inPoint: 0.5, outPoint: 2.5, linkedAudio: false)
+        b.transIn = Transition(kind: .dissolve, duration: 1)
+        let loaded = [r.id: lr, bl.id: lb]
+        let built = CompositionBuilder.build(clips: [a, b], loaded: loaded, settings: st)
+        XCTAssertEqual(built.composition.duration.seconds, 4, accuracy: 0.05)
+        let before = Self.sample(try await Self.frame(built, at: 1.2), 0.5, 0.5)
+        let mid = Self.sample(try await Self.frame(built, at: 2.0), 0.5, 0.5)
+        let after = Self.sample(try await Self.frame(built, at: 2.8), 0.5, 0.5)
+        print("antes \(before) mitad \(mid) después \(after)")
+        XCTAssertGreaterThan(before.0, 180)
+        XCTAssertGreaterThan(after.2, 180)
+        XCTAssertGreaterThan(mid.0, 60); XCTAssertGreaterThan(mid.2, 60)
+
+        for k in TransitionKind.allCases {
+            var bk = b
+            bk.transIn = Transition(kind: k, duration: 1)
+            let bb = CompositionBuilder.build(clips: [a, bk], loaded: loaded, settings: st)
+            for t in [1.6, 2.0, 2.4] { _ = try await Self.frame(bb, at: t) }
+        }
+
+        // Desde negro (sin clip anterior) y salida a negro
+        var solo = Clip(mediaId: r.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        solo.transIn = Transition(kind: .dip, duration: 1)
+        solo.transOut = Transition(kind: .dissolve, duration: 1)
+        let bs = CompositionBuilder.build(clips: [solo], loaded: loaded, settings: st)
+        let start = Self.sample(try await Self.frame(bs, at: 0.05), 0.5, 0.5)
+        let center = Self.sample(try await Self.frame(bs, at: 1.5), 0.5, 0.5)
+        let ending = Self.sample(try await Self.frame(bs, at: 2.95), 0.5, 0.5)
+        print("desde negro \(start) centro \(center) final \(ending)")
+        XCTAssertLessThan(start.0, 60)
+        XCTAssertGreaterThan(center.0, 180)
+        XCTAssertLessThan(ending.0, 60)
+
+        // Sin margen de material: sigue funcionando (fundido a negro en el corte)
+        let a2 = Clip(mediaId: r.id, track: 0, isAudioOnly: false, start: 0, inPoint: 1, outPoint: 3, linkedAudio: false)
+        var b2 = Clip(mediaId: bl.id, track: 0, isAudioOnly: false, start: 2, inPoint: 0, outPoint: 2, linkedAudio: false)
+        b2.transIn = Transition(kind: .dissolve, duration: 1)
+        let bn = CompositionBuilder.build(clips: [a2, b2], loaded: loaded, settings: st)
+        XCTAssertEqual(bn.composition.duration.seconds, 4, accuracy: 0.05)
+        for t in [1.6, 1.99, 2.01, 2.4] { _ = try await Self.frame(bn, at: t) }
     }
 }

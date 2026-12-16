@@ -177,6 +177,36 @@ final class TimelineNSView: NSView {
             }
         }
         drawLabel(name, in: r)
+        // Transiciones (franjas blancas) y marca «fx»
+        let pps = CGFloat(project.pps)
+        if let tr = c.transIn {
+            let w = min(r.width, CGFloat(tr.duration) * pps)
+            NSColor(white: 1, alpha: 0.35).setFill()
+            let tri = NSBezierPath()
+            tri.move(to: NSPoint(x: r.minX, y: r.minY))
+            tri.line(to: NSPoint(x: r.minX + w, y: r.minY))
+            tri.line(to: NSPoint(x: r.minX, y: r.maxY))
+            tri.close()
+            tri.fill()
+        }
+        if let tr = c.transOut {
+            let w = min(r.width, CGFloat(tr.duration) * pps)
+            NSColor(white: 1, alpha: 0.35).setFill()
+            let tri = NSBezierPath()
+            tri.move(to: NSPoint(x: r.maxX, y: r.minY))
+            tri.line(to: NSPoint(x: r.maxX - w, y: r.minY))
+            tri.line(to: NSPoint(x: r.maxX, y: r.maxY))
+            tri.close()
+            tri.fill()
+        }
+        if !c.effects.isEmpty || c.motion != Motion(), r.width > 30 {
+            let badge = NSRect(x: r.maxX - 24, y: r.maxY - 16, width: 20, height: 13)
+            NSColor.systemPurple.setFill()
+            NSBezierPath(roundedRect: badge, xRadius: 3, yRadius: 3).fill()
+            ("fx" as NSString).draw(at: NSPoint(x: badge.minX + 4, y: badge.minY), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 9.5, weight: .bold), .foregroundColor: NSColor.white
+            ])
+        }
         NSGraphicsContext.restoreGraphicsState()
         (sel ? selColor : NSColor(white: 1, alpha: 0.22)).setStroke()
         path.lineWidth = sel ? 2 : 1

@@ -24,6 +24,10 @@ struct Clip: Identifiable, Codable, Equatable {
     var volume: Double = 1
     var fadeIn: Double = 0
     var fadeOut: Double = 0
+    var effects: [Effect] = []
+    var motion = Motion()
+    var transIn: Transition?
+    var transOut: Transition?
 
     /// Duración en la línea de tiempo (tiene en cuenta la velocidad).
     var length: Double { (outPoint - inPoint) / speed }
@@ -42,7 +46,7 @@ struct Clip: Identifiable, Codable, Equatable {
 
 extension Clip {
     enum CodingKeys: String, CodingKey {
-        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut
+        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -58,6 +62,18 @@ extension Clip {
         volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
         fadeIn = try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0
         fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0
+        effects = try c.decodeIfPresent([Effect].self, forKey: .effects) ?? []
+        motion = try c.decodeIfPresent(Motion.self, forKey: .motion) ?? Motion()
+        transIn = try c.decodeIfPresent(Transition.self, forKey: .transIn)
+        transOut = try c.decodeIfPresent(Transition.self, forKey: .transOut)
+    }
+
+    /// Lo que obliga a rehacer la composición (los efectos y el movimiento se cambian en vivo).
+    var structural: Clip {
+        var c = self
+        c.effects = []
+        c.motion = Motion()
+        return c
     }
 }
 
@@ -93,8 +109,10 @@ enum ClipOps {
         var a = c
         a.outPoint = c.mediaTime(at: t)
         a.fadeOut = 0
+        a.transOut = nil
         var b = c
         b.fadeIn = 0
+        b.transIn = nil
         b.id = UUID()
         b.start = t
         b.inPoint = a.outPoint
@@ -108,6 +126,7 @@ enum ClipOps {
         if a > c.start + eps {
             var l = c
             l.outPoint = c.mediaTime(at: a)
+            l.transOut = nil
             out.append(l)
         }
         if b < c.end - eps {
@@ -115,6 +134,7 @@ enum ClipOps {
             if !out.isEmpty { r.id = UUID() }
             r.inPoint = c.mediaTime(at: b)
             r.start = b
+            r.transIn = nil
             out.append(r)
         }
         return out

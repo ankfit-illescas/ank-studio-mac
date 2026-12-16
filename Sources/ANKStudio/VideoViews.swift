@@ -386,13 +386,18 @@ struct LeftPanel: View {
         VStack(spacing: 0) {
             Picker("", selection: $tab) {
                 Text("Proyecto").tag(0)
+                Text("Efectos").tag(2)
                 Text("Clip").tag(1)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(.horizontal, 8)
             .padding(.top, 8)
-            if tab == 0 { BinView(p: p) } else { InspectorView(p: p) }
+            switch tab {
+            case 0: BinView(p: p)
+            case 2: EffectsPalette(p: p, openClip: { tab = 1 })
+            default: InspectorView(p: p)
+            }
         }
         .background(Color(white: 0.12))
     }
@@ -451,6 +456,41 @@ struct InspectorView: View {
                         }
                     }
 
+                    if !c.isAudioOnly {
+                        section("Transiciones") {
+                            transitionRow("Entrada", c.transIn, isIn: true)
+                            transitionRow("Salida", c.transOut, isIn: false)
+                            Text("La de entrada se mezcla con el clip anterior si están pegados; si no, aparece desde negro.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        section("Movimiento") {
+                            motionSlider("Escala", c, \.motion.scale, 0.1...4, pct: true)
+                            motionSlider("Posición X", c, \.motion.x, -1...1, pct: true)
+                            motionSlider("Posición Y", c, \.motion.y, -1...1, pct: true)
+                            motionSlider("Rotación", c, \.motion.rotation, -180...180, pct: false)
+                            motionSlider("Opacidad", c, \.motion.opacity, 0...1, pct: true)
+                            Button("Restablecer") { p.modifyClip(c.id) { $0.motion = Motion() } }
+                                .controlSize(.small)
+                        }
+                        section("Efectos") {
+                            if c.effects.isEmpty {
+                                Text("Sin efectos. Añádelos aquí o desde la pestaña «Efectos».")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(c.effects) { e in effectBox(c, e) }
+                            Menu {
+                                ForEach(EffectKind.allCases) { k in
+                                    Button { p.addEffect(k) } label: { Label(k.name, systemImage: k.icon) }
+                                }
+                            } label: {
+                                Label("Añadir efecto", systemImage: "plus")
+                            }
+                            .fixedSize()
+                        }
+                    }
+
                     section("Audio y vídeo") {
                         Button {
                             p.toggleLink()
@@ -486,6 +526,76 @@ struct InspectorView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    private func transitionRow(_ title: String, _ tr: Transition?, isIn: Bool) -> some View {
+        HStack {
+            Text(title).frame(width: 56, alignment: .leading)
+            Picker("", selection: Binding<TransitionKind?>(get: { tr?.kind }, set: { p.setTransition(in: isIn, $0) })) {
+                Text("Ninguna").tag(TransitionKind?.none)
+                ForEach(TransitionKind.allCases) { k in Text(k.name).tag(TransitionKind?.some(k)) }
+            }
+            .labelsHidden()
+            if let tr {
+                Stepper(value: Binding(get: { tr.duration }, set: { p.setTransition(in: isIn, tr.kind, duration: max(0.1, $0)) }),
+                        in: 0.1...5, step: 0.1) {
+                    Text(String(format: "%.1f s", tr.duration)).font(.body.monospacedDigit())
+                }
+                .fixedSize()
+            }
+        }
+    }
+
+    private func motionSlider(_ title: String, _ c: Clip, _ kp: WritableKeyPath<Clip, Double>,
+                              _ range: ClosedRange<Double>, pct: Bool) -> some View {
+        let v = c[keyPath: kp]
+        return HStack {
+            Text(title).frame(width: 74, alignment: .leading)
+            Slider(value: Binding(get: { v }, set: { nv in p.modifyClip(c.id) { $0[keyPath: kp] = nv } }),
+                   in: range,
+                   onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+            Text(pct ? "\(Int((v * 100).rounded())) %" : "\(Int(v.rounded()))°")
+                .font(.caption.monospacedDigit())
+                .frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    private func effectBox(_ c: Clip, _ e: Effect) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Toggle("", isOn: Binding(get: { e.enabled }, set: { on in
+                    p.modifyClip(c.id) { cl in
+                        if let i = cl.effects.firstIndex(where: { $0.id == e.id }) { cl.effects[i].enabled = on }
+                    }
+                }))
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                Label(e.kind.name, systemImage: e.kind.icon).font(.callout.bold())
+                Spacer()
+                Button {
+                    p.modifyClip(c.id) { $0.effects.removeAll { $0.id == e.id } }
+                } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless)
+                .help("Quitar efecto")
+            }
+            ForEach(e.kind.params, id: \.key) { prm in
+                HStack {
+                    Text(prm.label).font(.caption).frame(width: 96, alignment: .leading)
+                    Slider(value: Binding(get: { e.v(prm.key) }, set: { nv in
+                        p.modifyClip(c.id) { cl in
+                            if let i = cl.effects.firstIndex(where: { $0.id == e.id }) { cl.effects[i].values[prm.key] = nv }
+                        }
+                    }), in: prm.min...prm.max, onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+                    Text(String(format: "%.2f", e.v(prm.key)))
+                        .font(.caption.monospacedDigit())
+                        .frame(width: 38, alignment: .trailing)
+                }
+            }
+        }
+        .padding(8)
+        .background(Color.white.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .opacity(e.enabled ? 1 : 0.55)
+    }
+
     private func fadeRow(_ title: String, value: Double, set: @escaping (Double) -> Void) -> some View {
         HStack {
             Text(title)
@@ -494,6 +604,63 @@ struct InspectorView: View {
                 Text(value > 0 ? String(format: "%.2f s", value) : "no")
                     .font(.body.monospacedDigit())
             }
+        }
+    }
+}
+
+// MARK: - Pestaña «Efectos»
+
+struct EffectsPalette: View {
+    @ObservedObject var p: Project
+    var openClip: () -> Void
+    @State private var transDur = 1.0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Selecciona clips en la línea de tiempo y pulsa un efecto para aplicarlo.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("EFECTOS DE VÍDEO").font(.caption.bold()).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], spacing: 6) {
+                    ForEach(EffectKind.allCases) { k in
+                        Button {
+                            p.addEffect(k)
+                            if !p.selectedClips.isEmpty { openClip() }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: k.icon).font(.system(size: 18))
+                                Text(k.name).font(.caption).multilineTextAlignment(.center).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .background(Color.white.opacity(0.06))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Divider()
+                Text("TRANSICIONES").font(.caption.bold()).foregroundStyle(.secondary)
+                HStack {
+                    Text("Duración")
+                    Stepper(value: $transDur, in: 0.1...5, step: 0.1) {
+                        Text(String(format: "%.1f s", transDur)).font(.body.monospacedDigit())
+                    }
+                }
+                ForEach(TransitionKind.allCases) { k in
+                    HStack {
+                        Text(k.name)
+                        Spacer()
+                        Button("Entrada") { p.setTransition(in: true, k, duration: transDur) }
+                            .controlSize(.small)
+                            .help("Al principio del clip (o en el corte con el clip anterior)")
+                        Button("Salida") { p.setTransition(in: false, k, duration: transDur) }
+                            .controlSize(.small)
+                            .help("Al final del clip")
+                    }
+                }
+            }
+            .padding(12)
         }
     }
 }

@@ -8,87 +8,144 @@ struct BuiltComp {
     let audioMix: AVMutableAudioMix?
 }
 
+/// Número de pistas de vídeo/audio (accesible desde cualquier hilo).
+enum Lanes {
+    static let video = 3
+    static let audio = 3
+}
+
 /// Convierte la línea de tiempo en una composición de AVFoundation (la reproduce y exporta el chip del Mac).
 enum CompositionBuilder {
-    private struct VP {
-        let clip: Clip
-        let track: AVMutableCompositionTrack
-        let lm: LoadedMedia
+    private struct TransRegion {
+        let lane: Int
+        let start: Double
+        let end: Double
+        let kind: TransitionKind
+        let a: LayerSrc?
+        let b: LayerSrc?
+        let handles: Bool
     }
 
     static func build(clips: [Clip], loaded: [UUID: LoadedMedia], settings: SeqSettings,
                       hiddenV: Set<Int> = [], mutedA: Set<Int> = []) -> BuiltComp {
         let comp = AVMutableComposition()
-        var vt: [Int: AVMutableCompositionTrack] = [:]
-        var at: [Int: AVMutableCompositionTrack] = [:]
-        var vps: [VP] = []
-        var aps: [(clip: Clip, lane: Int)] = []
+        let fps = Double(max(1, settings.fps))
+        let W = CGFloat(settings.width), H = CGFloat(settings.height)
 
+        // ---- Audio: una pista por carril
+        var at: [Int: AVMutableCompositionTrack] = [:]
+        var aps: [(clip: Clip, lane: Int)] = []
         for c in clips.sorted(by: { $0.start < $1.start }) {
-            guard let lm = loaded[c.mediaId], c.length > 0.001 else { continue }
-            if let lane = c.videoLane, let src = lm.video, !hiddenV.contains(lane) {
-                let t = vt[lane] ?? comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-                if let t {
-                    vt[lane] = t
-                    if insert(c, src, lm.videoRange, into: t) { vps.append(VP(clip: c, track: t, lm: lm)) }
+            guard let lm = loaded[c.mediaId], c.length > 0.001,
+                  let lane = c.audioLane, let src = lm.audio, !mutedA.contains(lane) else { continue }
+            let t = at[lane] ?? comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            guard let t else { continue }
+            at[lane] = t
+            if insert(c, src, lm.audioRange, pre: 0, post: 0, into: t) { aps.append((c, lane)) }
+        }
+
+        // ---- Vídeo: dos pistas por carril (A/B) para poder solapar en las transiciones
+        var places: [Int: [LayerSrc]] = [:]
+        var regions: [TransRegion] = []
+        let tol = 0.5 / fps
+        func adjacent(_ a: Clip, _ b: Clip) -> Bool { abs(a.end - b.start) < tol }
+
+        for lane in 0..<Lanes.video where !hiddenV.contains(lane) {
+            let lc = clips.filter { $0.videoLane == lane && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
+                .sorted { $0.start < $1.start }
+            guard !lc.isEmpty else { continue }
+            var subs: [AVMutableCompositionTrack] = []
+            for _ in 0..<2 {
+                if let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) { subs.append(t) }
+            }
+            guard subs.count == 2 else { continue }
+
+            var pre = [Double](repeating: 0, count: lc.count)
+            var post = [Double](repeating: 0, count: lc.count)
+            for i in lc.indices where i > 0 {
+                guard let tr = lc[i].transIn, tr.duration > 0.01, adjacent(lc[i - 1], lc[i]),
+                      let lmA = loaded[lc[i - 1].mediaId], let lmB = loaded[lc[i].mediaId] else { continue }
+                let half = tr.duration / 2
+                pre[i] = min(half, max(0, (lc[i].inPoint - lmB.videoRange.start.seconds) / lc[i].speed), lc[i - 1].length)
+                post[i - 1] = min(half, max(0, (lmA.videoRange.end.seconds - lc[i - 1].outPoint) / lc[i - 1].speed), lc[i].length)
+            }
+
+            var lp: [LayerSrc?] = []
+            for (i, c) in lc.enumerated() {
+                guard let lm = loaded[c.mediaId], let src = lm.video else { lp.append(nil); continue }
+                if insert(c, src, lm.videoRange, pre: pre[i], post: post[i], into: subs[i % 2]) {
+                    lp.append(LayerSrc(trackID: subs[i % 2].trackID, clip: c, fit: fit(lm, W, H)))
+                } else {
+                    lp.append(nil)
                 }
             }
-            if let lane = c.audioLane, let src = lm.audio, !mutedA.contains(lane) {
-                let t = at[lane] ?? comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                if let t {
-                    at[lane] = t
-                    if insert(c, src, lm.audioRange, into: t) { aps.append((c, lane)) }
+            places[lane] = lp.compactMap { $0 }
+
+            for i in lc.indices {
+                guard let pB = lp[i] else { continue }
+                let c = lc[i]
+                if let tr = c.transIn, tr.duration > 0.01 {
+                    if i > 0, adjacent(lc[i - 1], c), let pA = lp[i - 1] {
+                        let hB = pre[i], hA = post[i - 1]
+                        if hA + hB > 0.02 {
+                            regions.append(TransRegion(lane: lane, start: c.start - hB, end: c.start + hA, kind: tr.kind, a: pA, b: pB, handles: true))
+                        } else {
+                            let h = min(tr.duration / 2, c.length / 2, lc[i - 1].length / 2)
+                            regions.append(TransRegion(lane: lane, start: c.start - h, end: c.start + h, kind: tr.kind, a: pA, b: pB, handles: false))
+                        }
+                    } else {
+                        let d = min(tr.duration, c.length)
+                        regions.append(TransRegion(lane: lane, start: c.start, end: c.start + d, kind: tr.kind, a: nil, b: pB, handles: false))
+                    }
+                }
+                let nextTakes = i + 1 < lc.count && adjacent(c, lc[i + 1]) && (lc[i + 1].transIn?.duration ?? 0) > 0.01
+                if let tr = c.transOut, tr.duration > 0.01, !nextTakes {
+                    let d = min(tr.duration, c.length)
+                    regions.append(TransRegion(lane: lane, start: c.end - d, end: c.end, kind: tr.kind, a: pB, b: nil, handles: false))
                 }
             }
         }
 
         let mix = audioMix(at, aps)
         let total = comp.duration
-        guard !vps.isEmpty, total.seconds > 0 else {
+        let hasVideo = places.values.contains { !$0.isEmpty }
+        guard hasVideo, total.seconds > 0 else {
             return BuiltComp(composition: comp, videoComposition: nil, audioMix: mix)
         }
 
-        let W = CGFloat(settings.width), H = CGFloat(settings.height)
         var cuts = Set<Double>([0, total.seconds])
-        for p in vps { cuts.insert(p.clip.start); cuts.insert(p.clip.end) }
+        for ps in places.values { for p in ps { cuts.insert(p.clip.start); cuts.insert(p.clip.end) } }
+        for r in regions { cuts.insert(r.start); cuts.insert(r.end) }
         let pts = cuts.filter { $0 >= 0 && $0 <= total.seconds }.sorted()
 
-        var instrs: [AVMutableVideoCompositionInstruction] = []
+        var instrs: [ANKInstruction] = []
         var cursor = CMTime.zero
         if pts.count >= 2 {
             for i in 0..<(pts.count - 1) {
                 let a = pts[i], b = pts[i + 1]
                 let end = (i == pts.count - 2) ? total : cm(b)
                 guard b - a > 1e-6, end > cursor else { continue }
-                let ins = AVMutableVideoCompositionInstruction()
-                ins.timeRange = CMTimeRange(start: cursor, end: end)
-                ins.backgroundColor = CGColor(gray: 0, alpha: 1)
-                let mid = (a + b) / 2
-                let active = vps.filter { $0.clip.start <= mid && $0.clip.end >= mid }
-                    .sorted { $0.clip.track > $1.clip.track }
-                var seen = Set<CMPersistentTrackID>()
-                var layers: [AVMutableVideoCompositionLayerInstruction] = []
-                for p in active where !seen.contains(p.track.trackID) {
-                    seen.insert(p.track.trackID)
-                    let li = AVMutableVideoCompositionLayerInstruction(assetTrack: p.track)
-                    li.setTransform(fit(p.lm, W, H), at: cursor)
-                    layers.append(li)
+                let m = (a + b) / 2
+                var items: [RenderItem] = []
+                for lane in 0..<Lanes.video {
+                    if let r = regions.first(where: { $0.lane == lane && $0.start <= m && m <= $0.end }) {
+                        items.append(.transition(TransSpec(a: r.a, b: r.b, kind: r.kind, start: r.start, end: r.end, handles: r.handles)))
+                    } else if let p = places[lane]?.first(where: { $0.clip.start <= m && m <= $0.clip.end }) {
+                        items.append(.clip(p))
+                    }
                 }
-                ins.layerInstructions = layers
-                instrs.append(ins)
+                instrs.append(ANKInstruction(timeRange: CMTimeRange(start: cursor, end: end), items: items))
                 cursor = end
             }
         }
         if cursor < total {
-            let ins = AVMutableVideoCompositionInstruction()
-            ins.timeRange = CMTimeRange(start: cursor, end: total)
-            ins.backgroundColor = CGColor(gray: 0, alpha: 1)
-            instrs.append(ins)
+            instrs.append(ANKInstruction(timeRange: CMTimeRange(start: cursor, end: total), items: []))
         }
 
         let vc = AVMutableVideoComposition()
+        vc.customVideoCompositorClass = ANKCompositor.self
         vc.renderSize = CGSize(width: W, height: H)
-        vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, settings.fps)))
+        vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
         vc.instructions = instrs
         return BuiltComp(composition: comp, videoComposition: vc, audioMix: mix)
     }
@@ -121,23 +178,32 @@ enum CompositionBuilder {
         return mix
     }
 
-    private static func insert(_ c: Clip, _ src: AVAssetTrack, _ avail: CMTimeRange,
+    /// Inserta el tramo del clip (más márgenes extra para transiciones) en la pista.
+    private static func insert(_ c: Clip, _ src: AVAssetTrack, _ avail: CMTimeRange, pre: Double, post: Double,
                                into t: AVMutableCompositionTrack) -> Bool {
-        var s = cm(c.inPoint), e = cm(c.outPoint)
-        if avail.duration.seconds > 0 {
-            s = CMTimeMaximum(s, avail.start)
-            e = CMTimeMinimum(e, avail.end)
-        }
-        guard e > s else { return false }
         let speed = max(0.01, c.speed)
-        var at = cm(c.start + (s.seconds - c.inPoint) / speed)
-        let trackEnd = t.segments.isEmpty ? CMTime.zero : t.timeRange.end
-        if at < trackEnd && (trackEnd - at).seconds < 0.05 { at = trackEnd }
-        if at > trackEnd {
-            t.insertEmptyTimeRange(CMTimeRange(start: trackEnd, end: at))
+        var ms = c.inPoint - pre * speed
+        var me = c.outPoint + post * speed
+        var startT = c.start - pre
+        if avail.duration.seconds > 0 {
+            let a0 = avail.start.seconds, a1 = avail.end.seconds
+            if ms < a0 { startT += (a0 - ms) / speed; ms = a0 }
+            me = min(me, a1)
+        }
+        let trackEnd = t.segments.isEmpty ? 0 : t.timeRange.end.seconds
+        if startT < trackEnd {
+            let d = trackEnd - startT
+            if d > 0.05 { ms += d * speed }
+            startT = trackEnd
+        }
+        if startT < 0 { ms += -startT * speed; startT = 0 }
+        guard me - ms > 0.001 else { return false }
+        let at = cm(startT)
+        if startT > trackEnd + 1e-6 {
+            t.insertEmptyTimeRange(CMTimeRange(start: cm(trackEnd), end: at))
         }
         do {
-            let srcRange = CMTimeRange(start: s, end: e)
+            let srcRange = CMTimeRange(start: cm(ms), end: cm(me))
             try t.insertTimeRange(srcRange, of: src, at: at)
             if abs(speed - 1) > 1e-4 {
                 t.scaleTimeRange(CMTimeRange(start: at, duration: srcRange.duration),
