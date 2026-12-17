@@ -404,4 +404,54 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(bn.composition.duration.seconds, 4, accuracy: 0.05)
         for t in [1.6, 1.99, 2.01, 2.4] { _ = try await Self.frame(bn, at: t) }
     }
+
+    func testNesting() async throws {
+        let (r, lr) = try await loadColor("rojo", top: (230, 20, 20))
+        let (bl, lb) = try await loadColor("azul", top: (20, 20, 230), bottom: (20, 230, 20))
+        let loaded = [r.id: lr, bl.id: lb]
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        // Dentro del anidado: rojo en V1 (0–3) y azul/verde en V2 (1–3) a media escala
+        let k1 = Clip(mediaId: r.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        var k2 = Clip(mediaId: bl.id, track: 1, isAudioOnly: false, start: 1, inPoint: 0, outPoint: 2, linkedAudio: false)
+        k2.motion.scale = 0.5
+        var n = Clip(mediaId: Clip.nestMediaID, track: 0, isAudioOnly: false, start: 5, inPoint: 0.5, outPoint: 3, linkedAudio: false)
+        n.children = [k1, k2]
+        XCTAssertEqual(n.nestDuration, 3, accuracy: 1e-9)
+        XCTAssertEqual(n.length, 2.5, accuracy: 1e-9)
+
+        let abs = n.absoluteChildren()
+        XCTAssertEqual(abs.count, 2)
+        let a1 = abs.first { $0.mediaId == r.id }!
+        XCTAssertEqual(a1.start, 5, accuracy: 1e-9)
+        XCTAssertEqual(a1.inPoint, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(a1.end, 7.5, accuracy: 1e-9)
+        let a2 = abs.first { $0.mediaId == bl.id }!
+        XCTAssertEqual(a2.start, 5.5, accuracy: 1e-9)
+
+        let b = CompositionBuilder.build(clips: [n], loaded: loaded, settings: st)
+        XCTAssertEqual(b.composition.duration.seconds, 7.5, accuracy: 0.05)
+        let early = try await Self.frame(b, at: 5.2)
+        XCTAssertGreaterThan(Self.sample(early, 0.5, 0.5).0, 180)      // solo rojo
+        let later = try await Self.frame(b, at: 6.5)
+        XCTAssertGreaterThan(Self.sample(later, 0.5, 0.4).2, 180)      // azul encima, en el centro
+        XCTAssertGreaterThan(Self.sample(later, 0.05, 0.05).0, 180)    // rojo alrededor (escala 50 %)
+
+        // Efecto en el anidado: blanco y negro afecta a todo su contenido
+        var nb = n
+        nb.effects = [Effect(kind: .bw)]
+        let bw = Self.sample(try await Self.frame(CompositionBuilder.build(clips: [nb], loaded: loaded, settings: st), at: 6.5), 0.05, 0.05)
+        XCTAssertLessThan(Swift.abs(bw.0 - bw.2), 12, "anidado en blanco y negro: \(bw)")
+
+        // Anidado dentro de anidado
+        var outer = Clip(mediaId: Clip.nestMediaID, track: 1, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 7.5, linkedAudio: false)
+        outer.children = [n]
+        let bo = CompositionBuilder.build(clips: [outer], loaded: loaded, settings: st)
+        XCTAssertGreaterThan(Self.sample(try await Self.frame(bo, at: 5.2), 0.5, 0.5).0, 180)
+
+        // Guardar y abrir conserva el anidado
+        let data = try JSONEncoder().encode(outer)
+        let back = try JSONDecoder().decode(Clip.self, from: data)
+        XCTAssertEqual(back, outer)
+        XCTAssertEqual(back.uses(r.id), 1)
+    }
 }

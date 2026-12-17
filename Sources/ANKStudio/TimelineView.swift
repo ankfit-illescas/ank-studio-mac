@@ -24,6 +24,7 @@ final class TimelineNSView: NSView {
     private var ghost: (start: Double, length: Double, lane: Int, audio: Bool)?
 
     private let videoColor = NSColor(calibratedRed: 0.32, green: 0.37, blue: 0.78, alpha: 1)
+    private let nestColor = NSColor(calibratedRed: 0.16, green: 0.56, blue: 0.52, alpha: 1)
     private let audioColor = NSColor(calibratedRed: 0.20, green: 0.55, blue: 0.38, alpha: 1)
     private let selColor = NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.15, alpha: 1)
 
@@ -120,7 +121,7 @@ final class TimelineNSView: NSView {
         let names = Dictionary(uniqueKeysWithValues: project.media.map { ($0.id, $0.name) })
         for c in project.clips {
             let sel = project.selection.contains(c.id)
-            let label = (names[c.mediaId] ?? "") + (abs(c.speed - 1) > 1e-3 ? "  ·  \(Int((c.speed * 100).rounded())) %" : "")
+            let label = (c.isNest ? "⧉ " + (c.nestName ?? "Anidado") : (names[c.mediaId] ?? "")) + (abs(c.speed - 1) > 1e-3 ? "  ·  \(Int((c.speed * 100).rounded())) %" : "")
             if let r = videoRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawVideoClip(c, r, sel, label) }
             if let r = audioRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawAudioClip(c, r, sel, c.isAudioOnly ? label : "") }
         }
@@ -157,7 +158,7 @@ final class TimelineNSView: NSView {
 
     private func drawVideoClip(_ c: Clip, _ r: NSRect, _ sel: Bool, _ name: String) {
         let path = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
-        videoColor.setFill()
+        (c.isNest ? nestColor : videoColor).setFill()
         path.fill()
         NSGraphicsContext.saveGraphicsState()
         path.addClip()
@@ -381,8 +382,12 @@ final class TimelineNSView: NSView {
         }
         if let h = hit(p) {
             let c = h.clip
-            if e.clickCount == 2, let m = project.media.first(where: { $0.id == c.mediaId }) {
-                project.openSource(m)
+            if e.clickCount == 2 {
+                if c.isNest {
+                    project.enterNest(c.id)
+                } else if let m = project.media.first(where: { $0.id == c.mediaId }) {
+                    project.openSource(m)
+                }
                 drag = .none
                 return
             }
@@ -471,8 +476,8 @@ final class TimelineNSView: NSView {
     }
 
     private func doTrim(_ p: NSPoint) {
-        guard let g = grabbed, let idx = origClips.firstIndex(where: { $0.id == g.id }),
-              let m = project.media.first(where: { $0.id == g.mediaId }) else { return }
+        guard let g = grabbed, let idx = origClips.firstIndex(where: { $0.id == g.id }) else { return }
+        let mediaDur = g.isNest ? g.nestDuration : (project.media.first(where: { $0.id == g.mediaId })?.duration ?? g.outPoint)
         changed = true
         let o = origClips[idx]
         let minLen = 1.0 / Double(project.settings.fps)
@@ -488,7 +493,7 @@ final class TimelineNSView: NSView {
             c.start = o.start + dt
             c.inPoint = o.inPoint + dt * sp
         } else {
-            dt = min(dt, (m.duration - o.outPoint) / sp)
+            dt = min(dt, (mediaDur - o.outPoint) / sp)
             dt = max(dt, -(o.length - minLen))
             c.outPoint = o.outPoint + dt * sp
         }
@@ -544,6 +549,12 @@ final class TimelineNSView: NSView {
         menu.addItem(withTitle: "Eliminar y cerrar hueco", action: #selector(menuRipple), keyEquivalent: "")
         menu.addItem(withTitle: "Separar / vincular audio", action: #selector(menuLink), keyEquivalent: "")
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Anidar selección", action: #selector(menuNest), keyEquivalent: "")
+        if h.clip.isNest {
+            menu.addItem(withTitle: "Abrir anidado", action: #selector(menuOpenNest), keyEquivalent: "")
+            menu.addItem(withTitle: "Desanidar", action: #selector(menuUnnest), keyEquivalent: "")
+        }
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Abrir en el visor de origen", action: #selector(menuSource), keyEquivalent: "")
         for item in menu.items { item.target = self }
         NSMenu.popUpContextMenu(menu, with: e, for: self)
@@ -553,6 +564,11 @@ final class TimelineNSView: NSView {
     @objc private func menuDelete() { project.deleteSelected(ripple: false) }
     @objc private func menuRipple() { project.deleteSelected(ripple: true) }
     @objc private func menuLink() { project.toggleLink() }
+    @objc private func menuNest() { project.nestSelection() }
+    @objc private func menuUnnest() { project.unnestSelection() }
+    @objc private func menuOpenNest() {
+        if let n = project.selectedClips.first(where: \.isNest) { project.enterNest(n.id) }
+    }
     @objc private func menuSource() {
         guard let id = project.selection.first, let c = project.clips.first(where: { $0.id == id }),
               let m = project.media.first(where: { $0.id == c.mediaId }) else { return }

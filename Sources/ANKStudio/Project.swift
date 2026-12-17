@@ -23,6 +23,7 @@ final class Project: ObservableObject {
     @Published var clips: [Clip] = [] {
         didSet {
             RenderStore.shared.set(clips)
+            scheduleAutosave()
             guard !interacting else { return }
             if clips.map(\.structural) == oldValue.map(\.structural) { refreshFrame() } else { scheduleRebuild() }
         }
@@ -91,7 +92,7 @@ final class Project: ObservableObject {
 
     var duration: Double { clips.map(\.end).max() ?? 0 }
 
-    func usage(_ id: UUID) -> Int { clips.filter { $0.mediaId == id }.count }
+    func usage(_ id: UUID) -> Int { rootClips().reduce(0) { $0 + $1.uses(id) } }
 
     // MARK: Reproducción
 
@@ -415,7 +416,131 @@ final class Project: ObservableObject {
 
     func setSpeed(_ v: Double) {
         let sp = max(0.1, min(10, v))
-        modifySelected { $0.speed = sp }
+        modifySelected { if !$0.isNest { $0.speed = sp } }
+    }
+
+    // MARK: Anidar
+
+    struct NestFrame {
+        let nestID: UUID
+        let parentClips: [Clip]
+        let undo: [[Clip]]
+        let redo: [[Clip]]
+        let playhead: Double
+        let name: String
+    }
+
+    @Published var nestStack: [NestFrame] = []
+
+    /// Los clips de la secuencia principal, con los cambios hechos dentro de los anidados abiertos.
+    func rootClips() -> [Clip] {
+        var current = clips
+        for f in nestStack.reversed() {
+            var parent = f.parentClips
+            if let i = parent.firstIndex(where: { $0.id == f.nestID }) {
+                Self.writeBack(&parent[i], children: current)
+            }
+            current = parent
+        }
+        return current
+    }
+
+    private static func writeBack(_ n: inout Clip, children: [Clip]) {
+        let oldDur = n.nestDuration
+        n.children = children
+        let newDur = n.nestDuration
+        if abs(n.outPoint - oldDur) < 1e-3 || n.outPoint > newDur {
+            n.outPoint = max(n.inPoint + 0.01, newDur)
+        }
+        if !n.isAudioOnly { n.linkedAudio = children.contains { $0.audioLane != nil } }
+    }
+
+    private var nextNestNumber: Int {
+        func count(_ cs: [Clip]) -> Int { cs.reduce(0) { $0 + ($1.isNest ? 1 + count($1.children ?? []) : 0) } }
+        return count(rootClips()) + 1
+    }
+
+    func nestSelection() {
+        let sel = selectedClips
+        guard !sel.isEmpty, let minS = sel.map(\.start).min(), let maxE = sel.map(\.end).max() else {
+            message = "Selecciona primero los clips que quieres anidar."
+            return
+        }
+        let kids = sel.map { c -> Clip in
+            var k = c
+            k.start -= minS
+            return k
+        }
+        let vLanes = sel.compactMap(\.videoLane)
+        let audioOnly = vLanes.isEmpty
+        let track = audioOnly ? (sel.compactMap(\.audioLane).min() ?? 0) : (vLanes.min() ?? 0)
+        var n = Clip(mediaId: Clip.nestMediaID, track: track, isAudioOnly: audioOnly, start: minS,
+                     inPoint: 0, outPoint: max(0.01, maxE - minS),
+                     linkedAudio: !audioOnly && kids.contains { $0.audioLane != nil })
+        n.children = kids
+        n.nestName = "Anidado \(nextNestNumber)"
+        let ids = Set(sel.map(\.id))
+        edit { c in
+            c.removeAll { ids.contains($0.id) }
+            c.append(n)
+            ClipOps.resolveOverlaps(&c, priority: [n.id])
+        }
+        selection = [n.id]
+        message = "\(sel.count) clips anidados en «\(n.nestName ?? "")». Doble clic para editarlo por dentro."
+    }
+
+    func unnestSelection() {
+        let nests = selectedClips.filter(\.isNest)
+        guard !nests.isEmpty else {
+            message = "Selecciona un clip anidado para desanidarlo."
+            return
+        }
+        var newSel = Set<UUID>()
+        edit { c in
+            for n in nests {
+                c.removeAll { $0.id == n.id }
+                let kids = n.absoluteChildren()
+                kids.forEach { newSel.insert($0.id) }
+                c += kids
+            }
+            ClipOps.resolveOverlaps(&c, priority: newSel)
+        }
+        selection = newSel
+        message = "Desanidado. (Los efectos del anidado se han quitado.)"
+    }
+
+    func enterNest(_ id: UUID) {
+        guard let n = clips.first(where: { $0.id == id }), let kids = n.children else { return }
+        player.pause()
+        nestStack.append(NestFrame(nestID: id, parentClips: clips, undo: undoStack, redo: redoStack,
+                                   playhead: transport.time, name: n.nestName ?? "Anidado"))
+        undoStack = []
+        redoStack = []
+        selection = []
+        clips = kids
+        seek(max(0, transport.time - n.start + n.inPoint))
+        fit()
+    }
+
+    func exitNest() {
+        guard let f = nestStack.popLast() else { return }
+        player.pause()
+        var parent = f.parentClips
+        let before = parent
+        if let i = parent.firstIndex(where: { $0.id == f.nestID }) {
+            Self.writeBack(&parent[i], children: clips)
+        }
+        ClipOps.resolveOverlaps(&parent, priority: [f.nestID])
+        undoStack = f.undo
+        redoStack = f.redo
+        selection = [f.nestID]
+        clips = parent
+        if before != parent { pushUndo(before) }
+        seek(f.playhead)
+    }
+
+    func exitAllNests() {
+        while !nestStack.isEmpty { exitNest() }
     }
 
     /// Separa el audio del vídeo (o los vuelve a unir si eliges un vídeo y su audio).
@@ -494,12 +619,97 @@ final class Project: ObservableObject {
         seek(t + (o - i))
     }
 
+    // MARK: Autoguardado
+
+    private var autosaveWork: DispatchWorkItem?
+
+    static var autosaveURL: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("ANK Studio", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("Autoguardado.ankstudio")
+    }
+
+    static var previousAutosaveURL: URL? {
+        autosaveURL?.deletingLastPathComponent().appendingPathComponent("Autoguardado anterior.ankstudio")
+    }
+
+    func scheduleAutosave() {
+        autosaveWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.autosaveNow() }
+        }
+        autosaveWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
+    }
+
+    private var loadingProject = false
+
+    func autosaveNow() {
+        guard !loadingProject else { return }
+        let root = rootClips()
+        guard !root.isEmpty || !media.isEmpty, let url = Self.autosaveURL else { return }
+        if let data = try? JSONEncoder().encode(ProjectFile(settings: settings, media: media, clips: root)) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Abre el último autoguardado (o el anterior a empezar un proyecto nuevo).
+    func recoverAutosave() {
+        let fm = FileManager.default
+        let candidates = [Self.autosaveURL, Self.previousAutosaveURL].compactMap { $0 }.filter { fm.fileExists(atPath: $0.path) }
+        guard !candidates.isEmpty else {
+            message = "No hay ningún autoguardado todavía."
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Recuperar proyecto"
+        alert.informativeText = "Elige qué copia quieres abrir. Lo que tengas ahora en pantalla se sustituirá."
+        let names = candidates.map { u -> String in
+            let d = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate] as? Date) ?? Date()
+            let f = DateFormatter()
+            f.dateStyle = .short
+            f.timeStyle = .short
+            f.locale = Locale(identifier: "es_ES")
+            return (u == Self.autosaveURL ? "Último autoguardado" : "Antes del último proyecto nuevo") + " (" + f.string(from: d) + ")"
+        }
+        for n in names { alert.addButton(withTitle: n) }
+        alert.addButton(withTitle: "Cancelar")
+        let r = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard r >= 0, r < candidates.count else { return }
+        let keepURL = fileURL
+        load(candidates[r])
+        fileURL = keepURL
+        message = "Proyecto recuperado. Guárdalo con ⌘S para no perderlo."
+    }
+
+    /// «Nuevo proyecto» pide confirmación si hay trabajo en pantalla.
+    func confirmNewProject() {
+        if !rootClips().isEmpty || !media.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "¿Empezar un proyecto nuevo?"
+            alert.informativeText = "Se cerrará el montaje actual. Siempre podrás recuperarlo en Archivo → Recuperar proyecto."
+            alert.addButton(withTitle: "Proyecto nuevo")
+            alert.addButton(withTitle: "Cancelar")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        newProject()
+    }
+
     // MARK: Archivo de proyecto
 
     private var projectType: UTType { UTType(filenameExtension: "ankstudio") ?? .json }
 
     func newProject() {
         player.pause()
+        autosaveWork?.cancel()
+        autosaveNow()
+        if let a = Self.autosaveURL, let b = Self.previousAutosaveURL, FileManager.default.fileExists(atPath: a.path),
+           !rootClips().isEmpty {
+            try? FileManager.default.removeItem(at: b)
+            try? FileManager.default.copyItem(at: a, to: b)
+        }
+        nestStack = []
         clips = []
         media = []
         loaded = [:]
@@ -527,7 +737,7 @@ final class Project: ObservableObject {
         do {
             let enc = JSONEncoder()
             enc.outputFormatting = [.prettyPrinted]
-            try enc.encode(ProjectFile(settings: settings, media: media, clips: clips)).write(to: url)
+            try enc.encode(ProjectFile(settings: settings, media: media, clips: rootClips())).write(to: url)
             fileURL = url
             message = "Proyecto guardado: \(url.lastPathComponent)"
         } catch {
@@ -549,10 +759,12 @@ final class Project: ObservableObject {
             return
         }
         newProject()
+        loadingProject = true
         settings = f.settings
         clips = f.clips
         fileURL = url
         Task {
+            defer { self.loadingProject = false }
             var missing = 0
             for m in f.media {
                 if await importOne(m.url, id: m.id, name: m.name) == nil { missing += 1 }

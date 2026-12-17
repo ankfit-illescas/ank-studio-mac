@@ -28,6 +28,13 @@ struct Clip: Identifiable, Codable, Equatable {
     var motion = Motion()
     var transIn: Transition?
     var transOut: Transition?
+    /// Si no es nil, es un clip anidado: contiene otros clips (tiempos relativos a su propio inicio).
+    var children: [Clip]?
+    var nestName: String?
+
+    static let nestMediaID = UUID(uuidString: "00000000-0000-0000-0000-00000000A11D")!
+    var isNest: Bool { children != nil }
+    var nestDuration: Double { children?.map(\.end).max() ?? 0 }
 
     /// Duración en la línea de tiempo (tiene en cuenta la velocidad).
     var length: Double { (outPoint - inPoint) / speed }
@@ -46,7 +53,7 @@ struct Clip: Identifiable, Codable, Equatable {
 
 extension Clip {
     enum CodingKeys: String, CodingKey {
-        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut
+        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -66,6 +73,26 @@ extension Clip {
         motion = try c.decodeIfPresent(Motion.self, forKey: .motion) ?? Motion()
         transIn = try c.decodeIfPresent(Transition.self, forKey: .transIn)
         transOut = try c.decodeIfPresent(Transition.self, forKey: .transOut)
+        children = try c.decodeIfPresent([Clip].self, forKey: .children)
+        nestName = try c.decodeIfPresent(String.self, forKey: .nestName)
+    }
+
+    /// Hijos de un anidado con tiempos absolutos y recortados a la ventana visible del anidado.
+    func absoluteChildren() -> [Clip] {
+        guard let kids = children else { return [] }
+        let off = start - inPoint
+        var out: [Clip] = []
+        for k in kids {
+            var c = k
+            c.start += off
+            let pieces = ClipOps.subtract(c, -1e12, start).flatMap { ClipOps.subtract($0, end, 1e12) }
+            out += pieces
+        }
+        return out
+    }
+
+    func uses(_ mediaId: UUID) -> Int {
+        (self.mediaId == mediaId ? 1 : 0) + (children?.reduce(0) { $0 + $1.uses(mediaId) } ?? 0)
     }
 
     /// Lo que obliga a rehacer la composición (los efectos y el movimiento se cambian en vivo).

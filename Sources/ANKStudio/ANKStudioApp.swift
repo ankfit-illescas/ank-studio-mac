@@ -13,10 +13,11 @@ struct ANKStudioApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Nuevo proyecto") { Project.shared.newProject() }
+                Button("Nuevo proyecto…") { Project.shared.confirmNewProject() }
                     .keyboardShortcut("n")
                 Button("Abrir proyecto…") { Project.shared.openDialog() }
                     .keyboardShortcut("o")
+                Button("Recuperar proyecto (autoguardado)…") { Project.shared.recoverAutosave() }
                 Divider()
                 Button("Importar medios…") { Project.shared.importDialog() }
                     .keyboardShortcut("i")
@@ -43,6 +44,11 @@ struct ANKStudioApp: App {
                 Button("Eliminar y cerrar hueco  (⇧⌫)") { Project.shared.deleteSelected(ripple: true) }
                 Button("Separar / vincular audio  (⌘L)") { Project.shared.toggleLink() }
                 Divider()
+                Button("Anidar selección") { Project.shared.nestSelection() }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("Desanidar") { Project.shared.unnestSelection() }
+                Button("Volver a la secuencia principal") { Project.shared.exitAllNests() }
+                Divider()
                 Button("Seleccionar todo  (⌘A)") { Project.shared.selectAll() }
                 Button("Deseleccionar  (⇧⌘A)") { Project.shared.selection = [] }
                 Divider()
@@ -59,6 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         Project.shared.installKeys()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        Project.shared.autosaveNow()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

@@ -67,6 +67,18 @@ struct VideoWorkspace: View {
             }
             .frame(minHeight: 260, idealHeight: 420)
             VStack(spacing: 0) {
+                if !p.nestStack.isEmpty {
+                    HStack(spacing: 8) {
+                        Button { p.exitNest() } label: { Label("Volver", systemImage: "chevron.left") }
+                        Text((["Secuencia principal"] + p.nestStack.map(\.name)).joined(separator: "  ›  "))
+                            .font(.callout.bold())
+                        Spacer()
+                        Text("Estás editando por dentro un clip anidado").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(red: 0.16, green: 0.56, blue: 0.52).opacity(0.35))
+                }
                 TimelineToolbar(p: p)
                 Divider()
                 TimelineRep(project: p)

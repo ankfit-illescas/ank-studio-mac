@@ -26,32 +26,132 @@ enum CompositionBuilder {
         let handles: Bool
     }
 
+    /// Capas de vídeo de un nivel (la secuencia principal o el interior de un anidado).
+    private struct VideoSet {
+        var places: [Int: [LayerSrc]] = [:]
+        var regions: [TransRegion] = []
+        var nests: [Int: [NestPlace]] = [:]
+
+        func collectCuts(_ s: inout Set<Double>) {
+            for ps in places.values { for p in ps { s.insert(p.clip.start); s.insert(p.clip.end) } }
+            for r in regions { s.insert(r.start); s.insert(r.end) }
+            for ns in nests.values {
+                for n in ns {
+                    s.insert(n.clip.start); s.insert(n.clip.end)
+                    n.inner.collectCuts(&s)
+                }
+            }
+        }
+
+        var isEmpty: Bool {
+            !places.values.contains { !$0.isEmpty } && !nests.values.contains { !$0.isEmpty }
+        }
+
+        func items(at m: Double) -> [RenderItem] {
+            var items: [RenderItem] = []
+            for lane in 0..<Lanes.video {
+                if let r = regions.first(where: { $0.lane == lane && $0.start <= m && m <= $0.end }) {
+                    items.append(.transition(TransSpec(a: r.a, b: r.b, kind: r.kind, start: r.start, end: r.end, handles: r.handles)))
+                } else if let p = places[lane]?.first(where: { $0.clip.start <= m && m <= $0.clip.end }) {
+                    items.append(.clip(p))
+                } else if let n = nests[lane]?.first(where: { $0.clip.start <= m && m <= $0.clip.end }) {
+                    items.append(.group(GroupSpec(clip: n.clip, items: n.inner.items(at: m))))
+                }
+            }
+            return items
+        }
+    }
+
+    private struct NestPlace {
+        let clip: Clip
+        let inner: VideoSet
+    }
+
     static func build(clips: [Clip], loaded: [UUID: LoadedMedia], settings: SeqSettings,
                       hiddenV: Set<Int> = [], mutedA: Set<Int> = []) -> BuiltComp {
         let comp = AVMutableComposition()
         let fps = Double(max(1, settings.fps))
         let W = CGFloat(settings.width), H = CGFloat(settings.height)
 
-        // ---- Audio: una pista por carril
-        var at: [Int: AVMutableCompositionTrack] = [:]
-        var aps: [(clip: Clip, lane: Int)] = []
-        for c in clips.sorted(by: { $0.start < $1.start }) {
-            guard let lm = loaded[c.mediaId], c.length > 0.001,
-                  let lane = c.audioLane, let src = lm.audio, !mutedA.contains(lane) else { continue }
-            let t = at[lane] ?? comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        // ---- Audio (los anidados se aplanan en pistas propias)
+        var at: [String: AVMutableCompositionTrack] = [:]
+        var aps: [(clip: Clip, key: String)] = []
+        let audioClips = flattenAudio(clips, prefix: "", volume: 1, mutedA: mutedA)
+        for (c, key) in audioClips.sorted(by: { $0.0.start < $1.0.start }) {
+            guard let lm = loaded[c.mediaId], c.length > 0.001, let src = lm.audio else { continue }
+            let t = at[key] ?? comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             guard let t else { continue }
-            at[lane] = t
-            if insert(c, src, lm.audioRange, pre: 0, post: 0, into: t) { aps.append((c, lane)) }
+            at[key] = t
+            if insert(c, src, lm.audioRange, pre: 0, post: 0, into: t) { aps.append((c, key)) }
         }
 
-        // ---- Vídeo: dos pistas por carril (A/B) para poder solapar en las transiciones
-        var places: [Int: [LayerSrc]] = [:]
-        var regions: [TransRegion] = []
+        // ---- Vídeo
+        let set = buildVideo(clips, comp: comp, loaded: loaded, W: W, H: H, fps: fps, hiddenV: hiddenV)
+
+        let mix = audioMix(at, aps)
+        let total = comp.duration
+        guard !set.isEmpty, total.seconds > 0 else {
+            return BuiltComp(composition: comp, videoComposition: nil, audioMix: mix)
+        }
+
+        var cuts = Set<Double>([0, total.seconds])
+        set.collectCuts(&cuts)
+        let pts = cuts.filter { $0 >= 0 && $0 <= total.seconds }.sorted()
+
+        var instrs: [ANKInstruction] = []
+        var cursor = CMTime.zero
+        if pts.count >= 2 {
+            for i in 0..<(pts.count - 1) {
+                let a = pts[i], b = pts[i + 1]
+                let end = (i == pts.count - 2) ? total : cm(b)
+                guard b - a > 1e-6, end > cursor else { continue }
+                instrs.append(ANKInstruction(timeRange: CMTimeRange(start: cursor, end: end), items: set.items(at: (a + b) / 2)))
+                cursor = end
+            }
+        }
+        if cursor < total {
+            instrs.append(ANKInstruction(timeRange: CMTimeRange(start: cursor, end: total), items: []))
+        }
+
+        let vc = AVMutableVideoComposition()
+        vc.customVideoCompositorClass = ANKCompositor.self
+        vc.renderSize = CGSize(width: W, height: H)
+        vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        vc.instructions = instrs
+        return BuiltComp(composition: comp, videoComposition: vc, audioMix: mix)
+    }
+
+    private static func flattenAudio(_ clips: [Clip], prefix: String, volume: Double, mutedA: Set<Int>) -> [(Clip, String)] {
+        var out: [(Clip, String)] = []
+        for c in clips {
+            guard let lane = c.audioLane, mutedA.isEmpty || prefix != "" || !mutedA.contains(lane) else { continue }
+            if c.isNest {
+                out += flattenAudio(c.absoluteChildren(), prefix: prefix + "n\(c.id.uuidString)-", volume: volume * c.volume, mutedA: [])
+            } else {
+                var k = c
+                k.volume = c.volume * volume
+                out.append((k, prefix + "\(lane)"))
+            }
+        }
+        return out
+    }
+
+    private static func buildVideo(_ clips: [Clip], comp: AVMutableComposition, loaded: [UUID: LoadedMedia],
+                                   W: CGFloat, H: CGFloat, fps: Double, hiddenV: Set<Int>) -> VideoSet {
+        var set = VideoSet()
         let tol = 0.5 / fps
         func adjacent(_ a: Clip, _ b: Clip) -> Bool { abs(a.end - b.start) < tol }
 
         for lane in 0..<Lanes.video where !hiddenV.contains(lane) {
-            let lc = clips.filter { $0.videoLane == lane && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
+            // Anidados de este carril
+            let nests = clips.filter { $0.videoLane == lane && $0.isNest && $0.length > 0.001 }
+            if !nests.isEmpty {
+                set.nests[lane] = nests.map { n in
+                    NestPlace(clip: n, inner: buildVideo(n.absoluteChildren(), comp: comp, loaded: loaded, W: W, H: H, fps: fps, hiddenV: []))
+                }
+            }
+
+            let lc = clips.filter { $0.videoLane == lane && !$0.isNest && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
                 .sorted { $0.start < $1.start }
             guard !lc.isEmpty else { continue }
             var subs: [AVMutableCompositionTrack] = []
@@ -79,7 +179,7 @@ enum CompositionBuilder {
                     lp.append(nil)
                 }
             }
-            places[lane] = lp.compactMap { $0 }
+            set.places[lane] = lp.compactMap { $0 }
 
             for i in lc.indices {
                 guard let pB = lp[i] else { continue }
@@ -88,77 +188,35 @@ enum CompositionBuilder {
                     if i > 0, adjacent(lc[i - 1], c), let pA = lp[i - 1] {
                         let hB = pre[i], hA = post[i - 1]
                         if hA + hB > 0.02 {
-                            regions.append(TransRegion(lane: lane, start: c.start - hB, end: c.start + hA, kind: tr.kind, a: pA, b: pB, handles: true))
+                            set.regions.append(TransRegion(lane: lane, start: c.start - hB, end: c.start + hA, kind: tr.kind, a: pA, b: pB, handles: true))
                         } else {
                             let h = min(tr.duration / 2, c.length / 2, lc[i - 1].length / 2)
-                            regions.append(TransRegion(lane: lane, start: c.start - h, end: c.start + h, kind: tr.kind, a: pA, b: pB, handles: false))
+                            set.regions.append(TransRegion(lane: lane, start: c.start - h, end: c.start + h, kind: tr.kind, a: pA, b: pB, handles: false))
                         }
                     } else {
                         let d = min(tr.duration, c.length)
-                        regions.append(TransRegion(lane: lane, start: c.start, end: c.start + d, kind: tr.kind, a: nil, b: pB, handles: false))
+                        set.regions.append(TransRegion(lane: lane, start: c.start, end: c.start + d, kind: tr.kind, a: nil, b: pB, handles: false))
                     }
                 }
                 let nextTakes = i + 1 < lc.count && adjacent(c, lc[i + 1]) && (lc[i + 1].transIn?.duration ?? 0) > 0.01
                 if let tr = c.transOut, tr.duration > 0.01, !nextTakes {
                     let d = min(tr.duration, c.length)
-                    regions.append(TransRegion(lane: lane, start: c.end - d, end: c.end, kind: tr.kind, a: pB, b: nil, handles: false))
+                    set.regions.append(TransRegion(lane: lane, start: c.end - d, end: c.end, kind: tr.kind, a: pB, b: nil, handles: false))
                 }
             }
         }
-
-        let mix = audioMix(at, aps)
-        let total = comp.duration
-        let hasVideo = places.values.contains { !$0.isEmpty }
-        guard hasVideo, total.seconds > 0 else {
-            return BuiltComp(composition: comp, videoComposition: nil, audioMix: mix)
-        }
-
-        var cuts = Set<Double>([0, total.seconds])
-        for ps in places.values { for p in ps { cuts.insert(p.clip.start); cuts.insert(p.clip.end) } }
-        for r in regions { cuts.insert(r.start); cuts.insert(r.end) }
-        let pts = cuts.filter { $0 >= 0 && $0 <= total.seconds }.sorted()
-
-        var instrs: [ANKInstruction] = []
-        var cursor = CMTime.zero
-        if pts.count >= 2 {
-            for i in 0..<(pts.count - 1) {
-                let a = pts[i], b = pts[i + 1]
-                let end = (i == pts.count - 2) ? total : cm(b)
-                guard b - a > 1e-6, end > cursor else { continue }
-                let m = (a + b) / 2
-                var items: [RenderItem] = []
-                for lane in 0..<Lanes.video {
-                    if let r = regions.first(where: { $0.lane == lane && $0.start <= m && m <= $0.end }) {
-                        items.append(.transition(TransSpec(a: r.a, b: r.b, kind: r.kind, start: r.start, end: r.end, handles: r.handles)))
-                    } else if let p = places[lane]?.first(where: { $0.clip.start <= m && m <= $0.clip.end }) {
-                        items.append(.clip(p))
-                    }
-                }
-                instrs.append(ANKInstruction(timeRange: CMTimeRange(start: cursor, end: end), items: items))
-                cursor = end
-            }
-        }
-        if cursor < total {
-            instrs.append(ANKInstruction(timeRange: CMTimeRange(start: cursor, end: total), items: []))
-        }
-
-        let vc = AVMutableVideoComposition()
-        vc.customVideoCompositorClass = ANKCompositor.self
-        vc.renderSize = CGSize(width: W, height: H)
-        vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        vc.instructions = instrs
-        return BuiltComp(composition: comp, videoComposition: vc, audioMix: mix)
+        return set
     }
 
     /// Volumen por clip y fundidos de entrada/salida.
-    private static func audioMix(_ tracks: [Int: AVMutableCompositionTrack],
-                                 _ aps: [(clip: Clip, lane: Int)]) -> AVMutableAudioMix? {
+    private static func audioMix(_ tracks: [String: AVMutableCompositionTrack],
+                                 _ aps: [(clip: Clip, key: String)]) -> AVMutableAudioMix? {
         guard !aps.isEmpty else { return nil }
         let mix = AVMutableAudioMix()
         var params: [AVMutableAudioMixInputParameters] = []
-        for (lane, track) in tracks {
+        for (key, track) in tracks {
             let pr = AVMutableAudioMixInputParameters(track: track)
-            for p in aps.filter({ $0.lane == lane }).sorted(by: { $0.clip.start < $1.clip.start }) {
+            for p in aps.filter({ $0.key == key }).sorted(by: { $0.clip.start < $1.clip.start }) {
                 let c = p.clip
                 let v = Float(max(0, min(1, c.volume)))
                 let fi = min(max(0, c.fadeIn), c.length / 2)

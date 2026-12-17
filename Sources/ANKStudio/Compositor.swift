@@ -38,9 +38,26 @@ struct TransSpec: @unchecked Sendable {
     let handles: Bool
 }
 
+struct GroupSpec: @unchecked Sendable {
+    let clip: Clip
+    let items: [RenderItem]
+}
+
 enum RenderItem: @unchecked Sendable {
     case clip(LayerSrc)
     case transition(TransSpec)
+    case group(GroupSpec)
+
+    func collectTracks(_ ids: inout Set<CMPersistentTrackID>) {
+        switch self {
+        case .clip(let l): ids.insert(l.trackID)
+        case .transition(let s):
+            if let a = s.a { ids.insert(a.trackID) }
+            if let b = s.b { ids.insert(b.trackID) }
+        case .group(let g):
+            for it in g.items { it.collectTracks(&ids) }
+        }
+    }
 }
 
 final class ANKInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
@@ -55,14 +72,7 @@ final class ANKInstruction: NSObject, AVVideoCompositionInstructionProtocol, @un
         self.timeRange = timeRange
         self.items = items
         var ids = Set<CMPersistentTrackID>()
-        for it in items {
-            switch it {
-            case .clip(let l): ids.insert(l.trackID)
-            case .transition(let s):
-                if let a = s.a { ids.insert(a.trackID) }
-                if let b = s.b { ids.insert(b.trackID) }
-            }
-        }
+        for it in items { it.collectTracks(&ids) }
         self.requiredSourceTrackIDs = ids.isEmpty ? nil : ids.sorted().map { NSNumber(value: $0) }
         super.init()
     }
@@ -110,24 +120,40 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let t = req.compositionTime.seconds
         var canvas = CIImage(color: .black).cropped(to: rect)
         if let ins = req.videoCompositionInstruction as? ANKInstruction {
-            for item in ins.items {
-                switch item {
-                case .clip(let l):
-                    if let img = layer(l, req, t, rect) { canvas = img.composited(over: canvas) }
-                case .transition(let s):
-                    let dur = max(0.001, s.end - s.start)
-                    let p = max(0, min(1, (t - s.start) / dur))
-                    var kind = s.kind
-                    if !s.handles && s.a != nil && s.b != nil && kind != .slide { kind = .dip }
-                    let a = s.a.flatMap { layer($0, req, t, rect) }
-                    let b = s.b.flatMap { layer($0, req, t, rect) }
-                    let img = FX.transition(kind, a: a, b: b, p: p, rect: rect, frame: Int(t * 24))
-                    canvas = img.composited(over: canvas)
-                }
-            }
+            canvas = renderItems(ins.items, req, t, rect, over: canvas)
         }
         Self.ciContext.render(canvas.cropped(to: rect), to: out, bounds: rect, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         req.finish(withComposedVideoFrame: out)
+    }
+
+    private func renderItems(_ items: [RenderItem], _ req: AVAsynchronousVideoCompositionRequest, _ t: Double,
+                             _ rect: CGRect, over base: CIImage) -> CIImage {
+        var canvas = base
+        for item in items {
+            switch item {
+            case .clip(let l):
+                if let img = layer(l, req, t, rect) { canvas = img.composited(over: canvas) }
+            case .transition(let s):
+                let dur = max(0.001, s.end - s.start)
+                let p = max(0, min(1, (t - s.start) / dur))
+                var kind = s.kind
+                if !s.handles && s.a != nil && s.b != nil && kind != .slide { kind = .dip }
+                let a = s.a.flatMap { layer($0, req, t, rect) }
+                let b = s.b.flatMap { layer($0, req, t, rect) }
+                let img = FX.transition(kind, a: a, b: b, p: p, rect: rect, frame: Int(t * 24))
+                canvas = img.composited(over: canvas)
+            case .group(let g):
+                // Anidado: se dibuja su contenido como una sola capa y luego sus efectos y movimiento
+                let live = RenderStore.shared.clip(g.clip.id) ?? g.clip
+                var img = renderItems(g.items, req, t, rect, over: CIImage(color: .clear).cropped(to: rect))
+                if !live.effects.isEmpty {
+                    img = FX.apply(live.effects, to: img, ext: rect, t: t - g.clip.start, length: g.clip.length)
+                }
+                img = FX.motion(live.motion, img, rect).cropped(to: rect)
+                canvas = img.composited(over: canvas)
+            }
+        }
+        return canvas
     }
 
     private func layer(_ l: LayerSrc, _ req: AVAsynchronousVideoCompositionRequest, _ t: Double, _ rect: CGRect) -> CIImage? {
