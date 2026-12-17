@@ -1218,11 +1218,11 @@ final class EngineTests: XCTestCase {
         d.duplicateLayer()
         d.addMask()
         let final = d.composite().flatMap(Img.pngData)
-        XCTAssertEqual(d.undoStack.count, 10)
-        for _ in 0..<10 { d.undo() }
+        XCTAssertEqual(d.undoStack.count, 11)
+        for _ in 0..<11 { d.undo() }
         XCTAssertEqual(d.composite().flatMap(Img.pngData), initial)
         XCTAssertEqual(d.layers.count, 1)
-        for _ in 0..<10 { d.redo() }
+        for _ in 0..<11 { d.redo() }
         XCTAssertEqual(d.composite().flatMap(Img.pngData), final)
     }
 
