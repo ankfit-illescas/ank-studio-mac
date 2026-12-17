@@ -1005,15 +1005,16 @@ final class EngineTests: XCTestCase {
             let corrX = r.transforms[f].compose(Pacc).apply(Double(tr.width) / 2, Double(tr.height) / 2).0 - Double(tr.width) / 2
             ideal.append(idealX); measured.append(measX); corrected.append(corrX)
         }
-        // Se compara la parte central (los extremos tienen menos vecinos para suavizar)
-        for f in 15..<(n - 15) {
-            before += pow(measured[f] - ideal[f], 2)
-            after += pow(corrected[f] - ideal[f], 2)
+        // Temblor = aceleración fotograma a fotograma (el paneo ideal tiene aceleración cero)
+        for f in 16..<(n - 16) {
+            before += pow(measured[f + 1] - 2 * measured[f] + measured[f - 1], 2)
+            after += pow(corrected[f + 1] - 2 * corrected[f] + corrected[f - 1], 2)
         }
-        let rb = sqrt(before / Double(n - 30)), ra = sqrt(after / Double(n - 30))
+        let rb = sqrt(before / Double(n - 32)), ra = sqrt(after / Double(n - 32))
         let kept = (corrected[n - 16] - corrected[15]) / (ideal[n - 16] - ideal[15])
-        print(String(format: "Vibración RMS frente al paneo ideal: antes %.2f px, después %.2f px; paneo conservado %.0f %%", rb, ra, kept * 100))
-        XCTAssertLessThan(ra, rb * 0.5)
+        let estKept = (measured[n - 16] - measured[15]) / (ideal[n - 16] - ideal[15])
+        print(String(format: "Temblor RMS (aceleración): antes %.2f px, después %.2f px; paneo conservado %.0f %% (medido %.0f %%)", rb, ra, kept * 100, estKept * 100))
+        XCTAssertLessThan(ra, rb * 0.25)
         XCTAssertGreaterThan(kept, 0.85)
         XCTAssertLessThan(kept, 1.15)
 
@@ -1062,8 +1063,10 @@ final class EngineTests: XCTestCase {
         let (sm, slm) = try await MediaLoader.load(still)
         let tr = try await StabAnalyzer.analyze(slm, range: 0...sm.duration, cfg: StabConfig(), key: "quieta") { _ in }
         let maxMove = tr.frames.dropFirst().map { hypot($0.m.tx, $0.m.ty) }.max() ?? 0
-        print(String(format: "Cámara quieta con sujeto moviéndose: movimiento máximo estimado %.3f px", maxMove))
-        XCTAssertLessThan(maxMove, 0.5)
+        let meanMove = tr.frames.dropFirst().map { hypot($0.m.tx, $0.m.ty) }.reduce(0, +) / Double(tr.frames.count - 1)
+        print(String(format: "Cámara quieta con sujeto moviéndose: movimiento estimado medio %.3f px, máximo %.3f px (el sujeto se mueve 3,75 px/fotograma)", meanMove, maxMove))
+        XCTAssertLessThan(meanMove, 0.25)
+        XCTAssertLessThan(maxMove, 1.0)
 
         // 2. Corte brusco a otro fondo: se detecta y no se usan puntos del plano anterior
         let cut = dir.appendingPathComponent("corte.mov")

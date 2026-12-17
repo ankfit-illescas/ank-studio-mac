@@ -218,10 +218,10 @@ enum StabAnalyzer {
                 second = min(second, sads[j * side + i])
             }
         }
-        // Ajuste parabólico subpíxel
+        // Ajuste subpíxel en V (adecuado para suma de diferencias absolutas; la parábola sesga hacia el píxel entero)
         func sub(_ l: Float, _ c: Float, _ r: Float) -> Double {
             guard l.isFinite, r.isFinite else { return 0 }
-            let d = l - 2 * c + r
+            let d = max(l, r) - c
             return d > 1e-6 ? Double(0.5 * (l - r) / d) : 0
         }
         let ci = bi + search, cj = bj + search
