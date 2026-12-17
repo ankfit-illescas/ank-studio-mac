@@ -750,7 +750,7 @@ final class EngineTests: XCTestCase {
         }
         // El orden importa (exposición y compresión de blancos no conmutan)
         let ev = CSNode(.balance, ["exposicion": 1])
-        let wh = CSNode(.basics, ["blancos": -1])
+        let wh = CSNode(.basics, ["contraste": 1, "pivote": 0.45])
         let a = ColorMath.apply(wh, ColorMath.apply(ev, (0.5, 0.5, 0.5)))
         let b = ColorMath.apply(ev, ColorMath.apply(wh, (0.5, 0.5, 0.5)))
         XCTAssertGreaterThan(abs(a.0 - b.0), 0.01)
@@ -868,9 +868,22 @@ final class EngineTests: XCTestCase {
         print("capa de ajuste dentro \(g) fuera \(r)")
         XCTAssertLessThan(abs(g.0 - g.2), 12)      // gris dentro del rango
         XCTAssertGreaterThan(r.0, 180)            // rojo fuera
-        // El título (por encima) conserva su color azul dentro del rango
-        let band = Self.sample(inside, 0.03, 0.82)
-        print("franja del título dentro de la capa de ajuste: \(band)")
-        XCTAssertGreaterThan(band.2, band.0 + 40)
+        // El título (por encima) conserva su color azul dentro del rango de la capa de ajuste
+        let noAdj = try await Self.frame(CompositionBuilder.build(clips: [v, title], loaded: [m.id: lm], settings: st), at: 1.5)
+        var found = false
+        for yi in stride(from: 0.6, through: 0.98, by: 0.01) {
+            for xi in stride(from: 0.0, through: 0.6, by: 0.01) {
+                let px = Self.sample(noAdj, xi, yi)
+                if px.2 > px.0 + 80 {
+                    let q = Self.sample(inside, xi, yi)
+                    print("franja azul en (\(xi), \(yi)): sin capa \(px) con capa \(q)")
+                    XCTAssertGreaterThan(q.2, q.0 + 60)
+                    found = true
+                    break
+                }
+            }
+            if found { break }
+        }
+        XCTAssertTrue(found, "no se encontró la franja del título")
     }
 }

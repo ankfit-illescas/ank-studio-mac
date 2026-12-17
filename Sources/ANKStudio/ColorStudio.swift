@@ -586,10 +586,10 @@ final class CubeCache: @unchecked Sendable {
 enum ColorStudio {
     static func applyCube(_ img: CIImage, _ nodes: [CSNode], creative: Double, skin: Bool) -> CIImage {
         let data = CubeCache.shared.cube(nodes, creative: creative, skin: skin)
-        return img.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+        // El espacio de trabajo del motor ya es sRGB: la tabla se aplica directamente sobre esos valores
+        return img.applyingFilter("CIColorCube", parameters: [
             "inputCubeDimension": CubeCache.dim,
-            "inputCubeData": data,
-            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!
+            "inputCubeData": data
         ])
     }
 
@@ -600,8 +600,14 @@ enum ColorStudio {
         var img = input
         var pending: [CSNode] = []
         let frame = Int((t * 24).rounded(.down))
+        func isIdentity(_ n: CSNode) -> Bool {
+            if n.kind == .lut { return false }
+            let neutral = CSNode(n.kind)
+            return n.kind.params.allSatisfy { abs(n.v($0.key) - neutral.v($0.key)) < 1e-9 } && n.kind != .bw
+        }
         func flush() {
-            if !pending.isEmpty { img = applyCube(img, pending, creative: creative, skin: false).cropped(to: ext) }
+            let active = pending.filter { !isIdentity($0) }
+            if !active.isEmpty { img = applyCube(img, active, creative: creative, skin: false).cropped(to: ext) }
             pending = []
         }
         for n in config.nodes where n.enabled {
