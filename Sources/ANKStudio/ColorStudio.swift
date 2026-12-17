@@ -169,7 +169,8 @@ struct ColorStudioConfig: Codable, Equatable {
                                        .blueSqueeze, .skinSqueeze, .vignette, .diffusion, .halation, .sharpen, .grain]
 
     static func neutral() -> ColorStudioConfig {
-        ColorStudioConfig(nodes: quickKinds.map { CSNode($0) })
+        // En neutro todo a cero (la viñeta empieza apagada aunque al añadirla suelta venga al 30 %)
+        ColorStudioConfig(nodes: quickKinds.map { $0 == .vignette ? CSNode($0, ["fuerza": 0]) : CSNode($0) })
     }
 
     var isCustom: Bool { Set(Self.quickKinds).subtracting(Set(nodes.map(\.kind))).isEmpty == false }
