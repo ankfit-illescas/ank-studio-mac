@@ -580,6 +580,7 @@ final class EngineTests: XCTestCase {
         let hit = try await Self.frame(b, at: 1.5)
         let hp = Self.sample(hit, 0.5, 0.2), pp = Self.sample(plain, 0.5, 0.2)
         print("golpe \(hp) original \(pp)")
+        XCTAssertGreaterThan(hp.0, 200, "el rojo debe seguir siendo rojo y más claro")
         XCTAssertGreaterThan(hp.1 + hp.2, pp.1 + pp.2 + 20)
 
         // Mezcla cero: idéntico
@@ -618,5 +619,19 @@ final class EngineTests: XCTestCase {
         // Guardar y abrir conserva la configuración
         let back = try JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(cp))
         XCTAssertEqual(back, cp)
+    }
+
+    func testRGBSplitKeepsColors() async throws {
+        let (m, lm) = try await loadColor("rojo", top: (230, 20, 20))
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        for k in [EffectKind.rgbSplit, .glitch, .vhs] {
+            var c = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+            c.effects = [Effect(kind: k)]
+            let img = try await Self.frame(CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st), at: 1)
+            let px = Self.sample(img, 0.5, 0.5)
+            print("\(k.name): \(px)")
+            XCTAssertGreaterThan(px.0, 150, "\(k.name) no debe perder el rojo: \(px)")
+            XCTAssertLessThan(px.1, 110)
+        }
     }
 }

@@ -173,17 +173,19 @@ enum FX {
 
     static func rgbSplit(_ img: CIImage, dx: CGFloat, dy: CGFloat = 0) -> CIImage {
         let zero = CIVector(x: 0, y: 0, z: 0, w: 0)
+        let keepA = CIVector(x: 0, y: 0, z: 0, w: 1)
+        // Cada canal conserva el alfa (si no, Core Image anula el color al premultiplicar)
         let r = img.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0), "inputGVector": zero, "inputBVector": zero, "inputAVector": zero
+            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0), "inputGVector": zero, "inputBVector": zero, "inputAVector": keepA
         ]).transformed(by: CGAffineTransform(translationX: dx, y: dy))
         let g = img.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": zero, "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0), "inputBVector": zero,
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            "inputRVector": zero, "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0), "inputBVector": zero, "inputAVector": keepA
         ])
         let b = img.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": zero, "inputGVector": zero, "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0), "inputAVector": zero
+            "inputRVector": zero, "inputGVector": zero, "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0), "inputAVector": keepA
         ]).transformed(by: CGAffineTransform(translationX: -dx, y: -dy))
-        return add(add(r, g), b)
+        return r.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: g])
+            .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: b])
     }
 
     static func noise(_ ext: CGRect, seed: Int, size: Double) -> CIImage {
