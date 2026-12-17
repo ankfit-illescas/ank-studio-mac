@@ -147,7 +147,7 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 let live = (RenderStore.shared.clip(g.clip.id) ?? g.clip).animated(at: t)
                 var img = renderItems(g.items, req, t, rect, over: CIImage(color: .clear).cropped(to: rect))
                 if !live.effects.isEmpty {
-                    img = FX.apply(live.effects, to: img, ext: rect, t: t - g.clip.start, length: g.clip.length)
+                    img = FX.apply(live.effects, to: img, ext: rect, t: t - g.clip.start, length: g.clip.length, kfStart: live.kfStart)
                 }
                 img = FX.motion(live.motion, img, rect).cropped(to: rect)
                 canvas = img.composited(over: canvas)
@@ -168,7 +168,7 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         guard !ext.isEmpty else { return nil }
         img = img.cropped(to: ext)
         if !live.effects.isEmpty {
-            img = FX.apply(live.effects, to: img, ext: ext, t: t - l.clip.start, length: l.clip.length)
+            img = FX.apply(live.effects, to: img, ext: ext, t: t - l.clip.start, length: l.clip.length, kfStart: live.kfStart)
         }
         return FX.motion(live.motion, img, rect).cropped(to: rect)
     }

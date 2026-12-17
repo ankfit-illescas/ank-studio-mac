@@ -13,12 +13,13 @@ struct EffectParam {
 }
 
 enum EffectKind: String, Codable, CaseIterable, Identifiable {
-    case color, bw, vignette, grain, blur, glitch, vhs, rgbSplit, shake, kenBurns, sharpen
+    case pulse, color, bw, vignette, grain, blur, glitch, vhs, rgbSplit, shake, kenBurns, sharpen
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
+        case .pulse: return "Pulse FX (golpes)"
         case .color: return "Corrección de color"
         case .bw: return "Blanco y negro"
         case .vignette: return "Viñeta"
@@ -35,6 +36,7 @@ enum EffectKind: String, Codable, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .pulse: return "bolt.fill"
         case .color: return "paintpalette"
         case .bw: return "circle.lefthalf.filled"
         case .vignette: return "circle.dashed"
@@ -51,6 +53,9 @@ enum EffectKind: String, Codable, CaseIterable, Identifiable {
 
     var params: [EffectParam] {
         switch self {
+        case .pulse:
+            return [EffectParam(key: "intensidad", label: "Intensidad", min: 0, max: 2, def: 1),
+                    EffectParam(key: "mezcla", label: "Mezcla", min: 0, max: 1, def: 1)]
         case .color:
             return [EffectParam(key: "brillo", label: "Brillo", min: -1, max: 1, def: 0),
                     EffectParam(key: "contraste", label: "Contraste", min: -1, max: 1, def: 0),
@@ -91,10 +96,12 @@ struct Effect: Codable, Equatable, Identifiable {
     var kind: EffectKind
     var values: [String: Double]
     var enabled = true
+    var pulse: PulseConfig?
 
     init(kind: EffectKind) {
         self.kind = kind
         self.values = Dictionary(uniqueKeysWithValues: kind.params.map { ($0.key, $0.def) })
+        if kind == .pulse { pulse = PulseConfig.preset("Golpe deportivo") }
     }
 
     func v(_ key: String) -> Double {
@@ -249,11 +256,15 @@ enum FX {
         return out.cropped(to: ext)
     }
 
-    static func apply(_ effects: [Effect], to input: CIImage, ext: CGRect, t: Double, length: Double) -> CIImage {
+    static func apply(_ effects: [Effect], to input: CIImage, ext: CGRect, t: Double, length: Double, kfStart: Double = 0) -> CIImage {
         var img = input
         let frame = Int((t * 24).rounded(.down))
         for e in effects where e.enabled {
             switch e.kind {
+            case .pulse:
+                if let cfg = e.pulse {
+                    img = pulse(img, ext, cfg, master: e.v("intensidad"), mix: e.v("mezcla"), kt: t + kfStart)
+                }
             case .color:
                 img = img.applyingFilter("CIColorControls", parameters: [
                     kCIInputBrightnessKey: e.v("brillo") * 0.25,

@@ -48,6 +48,76 @@ final class TimelineNSView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) no usado") }
 
+    // MARK: Cursores
+
+    private var hoverX: CGFloat?
+    private var tracking: NSTrackingArea?
+
+    private static func symbolCursor(_ name: String, size: CGFloat, hot: NSPoint) -> NSCursor {
+        let dim = NSSize(width: size + 6, height: size + 6)
+        let img = NSImage(size: dim, flipped: false) { _ in
+            guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return true }
+            let black = base.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .heavy)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))) ?? base
+            let white = base.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))) ?? base
+            let r = NSRect(x: 3, y: 3, width: size, height: size)
+            for (dx, dy) in [(-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2)] {
+                black.draw(in: r.offsetBy(dx: dx, dy: dy))
+            }
+            white.draw(in: r)
+            return true
+        }
+        return NSCursor(image: img, hotSpot: hot)
+    }
+
+    static let moveCursor = symbolCursor("arrow.up.and.down.and.arrow.left.and.right", size: 20, hot: NSPoint(x: 13, y: 13))
+    static let trimCursor = symbolCursor("arrow.left.and.right", size: 22, hot: NSPoint(x: 14, y: 14))
+    static let razorCursor = symbolCursor("scissors", size: 18, hot: NSPoint(x: 12, y: 12))
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    private func cursorFor(_ p: NSPoint) -> NSCursor {
+        if p.x < Self.header || p.y < Self.ruler { return .arrow }
+        if project.tool == .razor { return Self.razorCursor }
+        guard let h = hit(p), let r = (h.video ? videoRect(h.clip) : audioRect(h.clip)) else { return .arrow }
+        let zone = min(8, r.width / 4)
+        if p.x - r.minX <= zone || r.maxX - p.x <= zone { return Self.trimCursor }
+        return Self.moveCursor
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        cursorFor(convert(event.locationInWindow, from: nil)).set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        cursorFor(p).set()
+        let newHover: CGFloat? = (project.tool == .razor && p.x >= Self.header) ? p.x : nil
+        if newHover != hoverX {
+            hoverX = newHover
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        NSCursor.arrow.set()
+        if hoverX != nil { hoverX = nil; needsDisplay = true }
+    }
+
+    /// Posición de corte de la cuchilla (se pega al cabezal si está cerca).
+    private func razorX(_ x: CGFloat) -> CGFloat {
+        let ph = self.x(project.transport.time)
+        return (project.snapping && abs(ph - x) < 8) ? ph : x
+    }
+
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
@@ -138,6 +208,17 @@ final class TimelineNSView: NSView {
         drawRuler()
         drawHeaders()
         drawPlayhead()
+
+        if project.tool == .razor, let hx = hoverX {
+            let cx = razorX(hx)
+            NSColor.systemRed.withAlphaComponent(0.9).setFill()
+            NSRect(x: cx - 0.5, y: Self.ruler, width: 1, height: bounds.height).fill()
+            let label = tc(time(cx), fps: project.settings.fps) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+                                                         .foregroundColor: NSColor.white,
+                                                         .backgroundColor: NSColor.systemRed]
+            label.draw(at: NSPoint(x: cx + 4, y: Self.ruler + 2), withAttributes: attrs)
+        }
 
         if let b = band {
             NSColor(white: 1, alpha: 0.08).setFill()
@@ -392,8 +473,8 @@ final class TimelineNSView: NSView {
                 return
             }
             if project.tool == .razor {
-                var cutT = time(p.x)
-                if project.snapping, abs(x(project.transport.time) - p.x) < 8 { cutT = project.transport.time }
+                let cx = razorX(p.x)
+                let cutT = abs(cx - x(project.transport.time)) < 0.5 ? project.transport.time : time(cx)
                 project.razor(c.id, at: cutT)
                 drag = .none
                 return
@@ -427,6 +508,11 @@ final class TimelineNSView: NSView {
 
     override func mouseDragged(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
+        switch drag {
+        case .move: NSCursor.closedHand.set()
+        case .trimStart, .trimEnd: Self.trimCursor.set()
+        default: break
+        }
         switch drag {
         case .scrub:
             project.seek(max(0, time(p.x)))

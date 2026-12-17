@@ -491,4 +491,132 @@ final class EngineTests: XCTestCase {
         let data = try JSONEncoder().encode(c)
         XCTAssertEqual(try JSONDecoder().decode(Clip.self, from: data), c)
     }
+
+    // MARK: Pulse FX
+
+    func testPulseEngineDeterminism() {
+        var c = PulseConfig.preset("Golpe deportivo")
+        c.events = [PulseEvent(t: 1.0), PulseEvent(t: 2.5, strength: 0.6)]
+        c.slideDir = .random
+        // Fuera de los golpes: neutro
+        XCTAssertTrue(PulseEngine.evaluate(c, master: 1, kt: 0.3).isNeutral)
+        XCTAssertTrue(PulseEngine.evaluate(c, master: 1, kt: 1.8).isNeutral)
+        // En el pico: activo
+        let peak = PulseEngine.evaluate(c, master: 1, kt: 1.0)
+        XCTAssertFalse(peak.isNeutral)
+        XCTAssertGreaterThan(peak.scale, 1.1)
+        // Orden secuencial y aleatorio dan lo mismo
+        let times = stride(from: 0.0, through: 3.0, by: 1.0 / 30).map { $0 }
+        let seq = times.map { PulseEngine.evaluate(c, master: 1, kt: $0) }
+        let shuffled = times.shuffled()
+        var rnd: [Double: PulseFrame] = [:]
+        for t in shuffled { rnd[t] = PulseEngine.evaluate(c, master: 1, kt: t) }
+        for (i, t) in times.enumerated() { XCTAssertEqual(seq[i], rnd[t]) }
+        // Activar Blur o Color no cambia la dirección del desplazamiento
+        var c2 = c
+        c2.blur.on = true
+        c2.color.on = true
+        for t in times {
+            let a = PulseEngine.evaluate(c, master: 1, kt: t), b = PulseEngine.evaluate(c2, master: 1, kt: t)
+            XCTAssertEqual(a.slideDX, b.slideDX, accuracy: 1e-12)
+            XCTAssertEqual(a.slideDY, b.slideDY, accuracy: 1e-12)
+        }
+        // Bypass e intensidad cero
+        var c3 = c
+        c3.bypass = true
+        XCTAssertTrue(PulseEngine.evaluate(c3, master: 1, kt: 1.0).isNeutral)
+        XCTAssertTrue(PulseEngine.evaluate(c, master: 0, kt: 1.0).isNeutral)
+    }
+
+    func testPulseRhythmAndAuto() {
+        var c = PulseConfig.preset("Bajo musical")
+        c.bpm = 120
+        c.division = 1
+        let evs = PulseEngine.events(c, from: 0, to: 4)
+        XCTAssertGreaterThanOrEqual(evs.count, 8)
+        for i in 1..<evs.count { XCTAssertEqual(evs[i].t - evs[i - 1].t, 0.5, accuracy: 1e-9) }   // 500 ms = 15 fotogramas a 30 fps
+        XCTAssertEqual((evs[1].t - evs[0].t) * 30, 15, accuracy: 1e-9)
+
+        var a = PulseConfig.preset("Cinta desplazada")
+        a.seed = 42
+        let e1 = PulseEngine.events(a, from: 0, to: 20)
+        let e2 = PulseEngine.events(a, from: 0, to: 20)
+        XCTAssertEqual(e1, e2)
+        // Ventanas parciales devuelven los mismos golpes (permite saltar en la línea de tiempo)
+        let part = PulseEngine.events(a, from: 7, to: 12)
+        XCTAssertEqual(part, e1.filter { $0.t >= 7 && $0.t <= 12 })
+        XCTAssertGreaterThan(e1.count, 10)
+        a.seed = 43
+        XCTAssertNotEqual(PulseEngine.events(a, from: 0, to: 20), e1)
+        // Frecuencia cero: sin golpes automáticos
+        a.frequency = 0
+        XCTAssertTrue(PulseEngine.events(a, from: 0, to: 20).isEmpty)
+        // Envolvente instantánea ocupa un fotograma
+        var z = PulseConfig()
+        z.attackMs = 0; z.holdMs = 0; z.releaseMs = 0
+        XCTAssertEqual(PulseEngine.envelope(z, 0.01), 1)
+        XCTAssertEqual(PulseEngine.envelope(z, 0.05), 0)
+    }
+
+    func testPulseRender() async throws {
+        let (m, lm) = try await loadColor("rojoazul", top: (230, 20, 20), bottom: (20, 20, 230))
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        var c = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        let plain = try await Self.frame(CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st), at: 0.5)
+
+        var e = Effect(kind: .pulse)
+        e.pulse?.events = [PulseEvent(t: 1.5)]
+        e.pulse?.light.on = true
+        e.pulse?.ev = 1.5
+        c.effects = [e]
+        let b = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st)
+        // Entre golpes: idéntico al original
+        let between = try await Self.frame(b, at: 0.5)
+        for (fx, fy) in [(0.5, 0.2), (0.5, 0.8), (0.1, 0.1), (0.9, 0.9)] {
+            let a = Self.sample(plain, fx, fy), q = Self.sample(between, fx, fy)
+            XCTAssertEqual(a.0, q.0); XCTAssertEqual(a.1, q.1); XCTAssertEqual(a.2, q.2)
+        }
+        // En el golpe: más luz
+        let hit = try await Self.frame(b, at: 1.5)
+        let hp = Self.sample(hit, 0.5, 0.2), pp = Self.sample(plain, 0.5, 0.2)
+        print("golpe \(hp) original \(pp)")
+        XCTAssertGreaterThan(hp.1 + hp.2, pp.1 + pp.2 + 20)
+
+        // Mezcla cero: idéntico
+        var cm0 = c
+        cm0.effects[0].values["mezcla"] = 0
+        let mix0 = try await Self.frame(CompositionBuilder.build(clips: [cm0], loaded: [m.id: lm], settings: st), at: 1.5)
+        XCTAssertEqual(Self.sample(mix0, 0.5, 0.2).0, pp.0)
+
+        // Solo impulsos: transparente (negro sobre el fondo) entre golpes
+        var co = c
+        co.effects[0].pulse?.output = .onlyPulses
+        let only = try await Self.frame(CompositionBuilder.build(clips: [co], loaded: [m.id: lm], settings: st), at: 0.5)
+        let o = Self.sample(only, 0.5, 0.2)
+        XCTAssertLessThan(o.0 + o.1 + o.2, 10)
+
+        // Todos los presets se renderizan y exportan sin errores
+        for name in PulseConfig.presetNames {
+            var cp = c
+            cp.effects[0].pulse = PulseConfig.preset(name, keeping: e.pulse)
+            let bp = CompositionBuilder.build(clips: [cp], loaded: [m.id: lm], settings: st)
+            for t in [1.4, 1.5, 1.6, 2.2] { _ = try await Self.frame(bp, at: t) }
+        }
+        var cp = c
+        cp.effects[0].pulse = PulseConfig.preset("Corte lateral", keeping: e.pulse)
+        let bp = CompositionBuilder.build(clips: [cp], loaded: [m.id: lm], settings: SeqSettings(width: 1920, height: 1080, fps: 30))
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-\(UUID().uuidString).mp4")
+        let s = try XCTUnwrap(AVAssetExportSession(asset: bp.composition, presetName: AVAssetExportPresetHighestQuality))
+        s.outputURL = out
+        s.outputFileType = .mp4
+        s.videoComposition = bp.videoComposition
+        let t0 = Date()
+        await s.export()
+        print("Exportación Pulse FX 1080p (3 s): \(Date().timeIntervalSince(t0)) s")
+        XCTAssertEqual(s.status, .completed, "\(String(describing: s.error))")
+
+        // Guardar y abrir conserva la configuración
+        let back = try JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(cp))
+        XCTAssertEqual(back, cp)
+    }
 }

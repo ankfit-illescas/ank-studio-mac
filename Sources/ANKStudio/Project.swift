@@ -474,6 +474,117 @@ final class Project: ObservableObject {
         return c
     }
 
+    // MARK: Copiar / cortar / pegar clips
+
+    private var clipboard: [Clip] = []
+
+    func copySelection(cut: Bool = false) {
+        let sel = selectedClips.sorted { $0.start < $1.start }
+        guard !sel.isEmpty else { message = "Selecciona primero los clips que quieres copiar."; return }
+        clipboard = sel
+        if cut {
+            deleteSelected(ripple: false)
+            message = "\(sel.count) clip(s) cortados. Pégalos con ⌘V donde esté el cabezal."
+        } else {
+            message = "\(sel.count) clip(s) copiados con sus efectos. Pégalos con ⌘V donde esté el cabezal."
+        }
+    }
+
+    func paste() {
+        guard let first = clipboard.map(\.start).min() else { message = "No hay clips copiados."; return }
+        let t = transport.time
+        func fresh(_ c: Clip) -> Clip {
+            var k = c
+            k.id = UUID()
+            for i in k.effects.indices {
+                let old = k.effects[i].id
+                let new = UUID()
+                k.effects[i].id = new
+                let prefix = "fx.\(old.uuidString)."
+                for key in k.keyframes.keys where key.hasPrefix(prefix) {
+                    let param = String(key.dropFirst(prefix.count))
+                    k.keyframes[Clip.fxKey(new, param)] = k.keyframes[key]
+                    k.keyframes[key] = nil
+                }
+            }
+            k.children = k.children?.map(fresh)
+            return k
+        }
+        let pasted = clipboard.map { c -> Clip in
+            var k = fresh(c)
+            k.start = t + (c.start - first)
+            return k
+        }
+        let ids = Set(pasted.map(\.id))
+        edit { c in
+            c += pasted
+            ClipOps.resolveOverlaps(&c, priority: ids)
+        }
+        selection = ids
+        let end = pasted.map(\.end).max() ?? t
+        seek(end)
+        message = "\(pasted.count) clip(s) pegados."
+    }
+
+    // MARK: Pulse FX
+
+    func modifyPulse(_ clipID: UUID, _ effectID: UUID, _ f: (inout PulseConfig) -> Void) {
+        modifyClip(clipID) { c in
+            guard let i = c.effects.firstIndex(where: { $0.id == effectID }) else { return }
+            var cfg = c.effects[i].pulse ?? PulseConfig()
+            f(&cfg)
+            c.effects[i].pulse = cfg
+        }
+    }
+
+    /// «Añadir golpe»: inserta un golpe en el cabezal.
+    func addPulseHit(_ clipID: UUID, _ effectID: UUID) {
+        guard let c = clips.first(where: { $0.id == clipID }) else { return }
+        let t = transport.time
+        guard t >= c.start - 1e-6, t <= c.end + 1e-6 else {
+            message = "Coloca el cabezal encima del clip para añadir el golpe."
+            return
+        }
+        let kt = c.kfTime(t)
+        modifyPulse(clipID, effectID) { $0.events.append(PulseEvent(t: kt)); $0.events.sort { $0.t < $1.t } }
+    }
+
+    /// Borra el golpe manual más cercano al cabezal.
+    func removePulseHit(_ clipID: UUID, _ effectID: UUID) {
+        guard let c = clips.first(where: { $0.id == clipID }) else { return }
+        let kt = c.kfTime(transport.time)
+        modifyPulse(clipID, effectID) { cfg in
+            guard let i = cfg.events.indices.min(by: { abs(cfg.events[$0].t - kt) < abs(cfg.events[$1].t - kt) }) else { return }
+            cfg.events.remove(at: i)
+        }
+    }
+
+    /// Convierte el patrón automático/rítmico en golpes manuales editables.
+    func bakePulse(_ clipID: UUID, _ effectID: UUID) {
+        guard let c = clips.first(where: { $0.id == clipID }) else { return }
+        modifyPulse(clipID, effectID) { cfg in
+            let gen = PulseEngine.events(cfg, from: c.kfStart, to: c.kfStart + c.length)
+            var manual = cfg.events
+            let manualKeys = Set(manual.map { PulseEngine.stableKey($0.id) })
+            for e in gen where !manualKeys.contains(e.key) {
+                manual.append(PulseEvent(t: e.t, strength: e.strength))
+            }
+            cfg.events = manual.sorted { $0.t < $1.t }
+            cfg.trigger = .manual
+        }
+        message = "Patrón convertido en golpes editables."
+    }
+
+    func jumpPulse(_ c: Clip, _ cfg: PulseConfig, _ dir: Int) {
+        let kt = c.kfTime(transport.time)
+        let evs = PulseEngine.events(cfg, from: c.kfStart, to: c.kfStart + c.length)
+        let tol = 0.5 / Double(max(1, settings.fps))
+        let target = dir > 0 ? evs.first(where: { $0.t > kt + tol }) : evs.last(where: { $0.t < kt - tol })
+        guard let e = target else { return }
+        player.pause()
+        seek(c.seqTime(e.t))
+    }
+
     func addEffect(_ kind: EffectKind) {
         let targets = selectedClips.filter { !$0.isAudioOnly }
         guard !targets.isEmpty else {
@@ -937,6 +1048,9 @@ final class Project: ObservableObject {
 
         if mods.contains(.command) {
             if ch == "l" && !mods.contains(.shift) { toggleLink(); return true }
+            if ch == "c" && mods == .command { copySelection(); return true }
+            if ch == "x" && mods == .command { copySelection(cut: true); return true }
+            if ch == "v" && mods == .command { paste(); return true }
             if ch == "a" {
                 if mods.contains(.shift) { selection = [] } else { selectAll() }
                 return true

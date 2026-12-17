@@ -651,6 +651,9 @@ struct InspectorView: View {
             ForEach(e.kind.params, id: \.key) { prm in
                 paramRow(prm.label, c, Clip.fxKey(e.id, prm.key), prm.min...prm.max) { String(format: "%.2f", $0) }
             }
+            if e.kind == .pulse, let cfg = e.pulse {
+                PulseEditor(p: p, t: t, clip: c, effect: e, cfg: cfg)
+            }
         }
         .padding(8)
         .background(Color.white.opacity(0.04))
@@ -817,6 +820,276 @@ struct MonitorDragOverlay: View {
                         pinching = false
                         release()
                     })
+        }
+    }
+}
+
+// MARK: - Pulse FX · editor
+
+struct PulseEditor: View {
+    @ObservedObject var p: Project
+    @ObservedObject var t: Transport
+    let clip: Clip
+    let effect: Effect
+    let cfg: PulseConfig
+
+    private func mutate(_ f: (inout PulseConfig) -> Void) { p.modifyPulse(clip.id, effect.id, f) }
+
+    private func num(_ title: String, _ v: Double, _ range: ClosedRange<Double>, _ fmt: String,
+                     help: String = "", _ apply: @escaping (inout PulseConfig, Double) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(title).font(.caption).lineLimit(1).frame(width: 100, alignment: .leading)
+            Slider(value: Binding(get: { v }, set: { nv in mutate { apply(&$0, nv) } }), in: range,
+                   onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+            Text(String(format: fmt, v)).font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
+        }
+        .help(help)
+    }
+
+    private func opToggle(_ title: String, _ op: PulseOp, _ kp: WritableKeyPath<PulseConfig, PulseOp>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: Binding(get: { op.on }, set: { on in mutate { $0[keyPath: kp].on = on } })) {
+                Text(title).font(.caption.bold())
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            if op.on {
+                num("Intensidad", op.intensity, 0...2, "%.2f") { $0[keyPath: kp].intensity = $1 }
+                num("Desfase (ms)", op.delayMs, -200...200, "%.0f") { $0[keyPath: kp].delayMs = $1 }
+                num("Probabilidad", op.probability, 0...1, "%.2f") { $0[keyPath: kp].probability = $1 }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // ---- Vista rápida
+            HStack {
+                Menu {
+                    ForEach(PulseConfig.presetNames, id: \.self) { n in
+                        Button(n) { mutate { $0 = PulseConfig.preset(n, keeping: $0) } }
+                    }
+                } label: { Text("Preset: \(cfg.presetName)") }
+                .fixedSize()
+                Spacer()
+                Toggle("Bypass", isOn: Binding(get: { cfg.bypass }, set: { b in mutate { $0.bypass = b } }))
+                    .toggleStyle(.checkbox)
+                    .help("Compara antes / después")
+            }
+            Picker("Disparo", selection: Binding(get: { cfg.trigger }, set: { v in mutate { $0.trigger = v } })) {
+                ForEach(PulseTrigger.allCases) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            HStack(spacing: 6) {
+                Button { p.addPulseHit(clip.id, effect.id) } label: { Label("Añadir golpe", systemImage: "bolt.fill") }
+                    .buttonStyle(.borderedProminent)
+                    .help("Pone un golpe donde está el cabezal")
+                Button { p.removePulseHit(clip.id, effect.id) } label: { Image(systemName: "minus.circle") }
+                    .help("Borrar el golpe manual más cercano al cabezal")
+                Button { p.jumpPulse(clip, cfg, -1) } label: { Image(systemName: "chevron.left") }
+                    .help("Golpe anterior")
+                Button { p.jumpPulse(clip, cfg, 1) } label: { Image(systemName: "chevron.right") }
+                    .help("Golpe siguiente")
+                Spacer()
+                Text("\(cfg.events.count) manual(es)").font(.caption).foregroundStyle(.secondary)
+            }
+            PulseBand(clip: clip, cfg: cfg, master: effect.v("intensidad"), now: clip.kfTime(t.time)) { kt in
+                p.player.pause()
+                p.seek(clip.seqTime(kt))
+            }
+            .frame(height: 46)
+
+            if cfg.trigger == .auto {
+                num("Golpes por segundo", cfg.frequency, 0...12, "%.2f") { $0.frequency = $1 }
+                num("Velocidad patrón", cfg.patternSpeed, 0.1...4, "%.2f×") { $0.patternSpeed = $1 }
+                num("Variación tiempo", cfg.timeVar, 0...1, "%.2f") { $0.timeVar = $1 }
+                num("Probabilidad", cfg.probability, 0...1, "%.2f") { $0.probability = $1 }
+                num("Separación mín. (ms)", cfg.minGapMs, 0...1000, "%.0f") { $0.minGapMs = $1 }
+            }
+            if cfg.trigger == .rhythm {
+                num("BPM", cfg.bpm, 40...220, "%.0f") { $0.bpm = $1.rounded() }
+                Picker("Figura", selection: Binding(get: { cfg.division }, set: { v in mutate { $0.division = v } })) {
+                    Text("Blancas").tag(2.0)
+                    Text("Negras").tag(1.0)
+                    Text("Corcheas").tag(0.5)
+                    Text("Semicorcheas").tag(0.25)
+                }
+                num("Desplazamiento (ms)", cfg.phaseMs, -1000...1000, "%.0f") { $0.phaseMs = $1 }
+                num("Probabilidad", cfg.probability, 0...1, "%.2f") { $0.probability = $1 }
+            }
+            if cfg.trigger != .manual {
+                num("Variación fuerza", cfg.strengthVar, 0...1, "%.2f") { $0.strengthVar = $1 }
+                HStack {
+                    Text("Semilla \(cfg.seed)").font(.caption.monospacedDigit())
+                    Button("Otra variación") { mutate { if !$0.seedLocked { $0.seed = Int.random(in: 1...99_999) } } }
+                        .controlSize(.small)
+                        .disabled(cfg.seedLocked)
+                    Toggle("🔒", isOn: Binding(get: { cfg.seedLocked }, set: { v in mutate { $0.seedLocked = v } }))
+                        .toggleStyle(.checkbox)
+                        .help("Bloquear el patrón")
+                    Spacer()
+                    Button("Convertir en golpes") { p.bakePulse(clip.id, effect.id) }
+                        .controlSize(.small)
+                        .help("Pasa el patrón a golpes manuales que puedes borrar uno a uno")
+                }
+            }
+
+            // ---- Envolvente
+            DisclosureGroup("Envolvente del golpe") {
+                num("Ataque (ms)", cfg.attackMs, 0...500, "%.0f") { $0.attackMs = $1 }
+                num("Mantener (ms)", cfg.holdMs, 0...1000, "%.0f") { $0.holdMs = $1 }
+                num("Recuperación (ms)", cfg.releaseMs, 0...2000, "%.0f") { $0.releaseMs = $1 }
+                Picker("Curva", selection: Binding(get: { cfg.curve }, set: { v in mutate { $0.curve = v } })) {
+                    ForEach(PulseCurve.allCases) { Text($0.name).tag($0) }
+                }
+                Toggle("El golpe marca el pico (no el inicio)", isOn: Binding(get: { cfg.anchorPeak }, set: { v in mutate { $0.anchorPeak = v } }))
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                if PulseEngine.totalDuration(cfg) < 1.0 / Double(max(1, p.settings.fps)) {
+                    Text("⚠︎ El golpe dura menos de un fotograma: ocupará un fotograma.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            .font(.caption)
+
+            // ---- Operadores
+            DisclosureGroup("A · Desplazamiento") {
+                opToggle("Activar", cfg.slide, \.slide)
+                if cfg.slide.on {
+                    num("Distancia (% lado corto)", cfg.slideDistance, 0...30, "%.1f") { $0.slideDistance = $1 }
+                    Picker("Dirección", selection: Binding(get: { cfg.slideDir }, set: { v in mutate { $0.slideDir = v } })) {
+                        ForEach(SlideDir.allCases) { Text($0.name).tag($0) }
+                    }
+                    if cfg.slideDir == .angle {
+                        num("Ángulo", cfg.slideAngle, -180...180, "%.0f°") { $0.slideAngle = $1 }
+                        num("Cono", cfg.slideCone, 0...180, "%.0f°") { $0.slideCone = $1 }
+                    }
+                    if cfg.slideDir == .horizontal || cfg.slideDir == .vertical {
+                        num("Tendencia", cfg.slideTendency, -1...1, "%.2f", help: "−1 favorece izquierda/arriba, +1 derecha/abajo") { $0.slideTendency = $1 }
+                    }
+                    num("Separación RGB (px)", cfg.rgbPx, 0...40, "%.1f") { $0.rgbPx = $1 }
+                    num("Estela", cfg.trail, 0...1, "%.2f") { $0.trail = $1 }
+                    Picker("Bordes", selection: Binding(get: { cfg.edge }, set: { v in mutate { $0.edge = v } })) {
+                        ForEach(EdgeMode.allCases) { Text($0.name).tag($0) }
+                    }
+                }
+            }
+            .font(.caption)
+            DisclosureGroup("B · Zoom") {
+                opToggle("Activar", cfg.scale, \.scale)
+                if cfg.scale.on {
+                    num("Escala objetivo", cfg.scaleTarget * 100, 50...300, "%.0f %%") { $0.scaleTarget = $1 / 100 }
+                    num("Ancla X", cfg.anchorX, 0...1, "%.2f") { $0.anchorX = $1 }
+                    num("Ancla Y", cfg.anchorY, 0...1, "%.2f") { $0.anchorY = $1 }
+                }
+            }
+            .font(.caption)
+            DisclosureGroup("C · Desenfoque") {
+                opToggle("Activar", cfg.blur, \.blur)
+                if cfg.blur.on {
+                    num("Radio (px)", cfg.blurRadius, 0...60, "%.1f") { $0.blurRadius = $1 }
+                    Toggle("Halo solo en las luces", isOn: Binding(get: { cfg.blurGlow }, set: { v in mutate { $0.blurGlow = v } }))
+                        .toggleStyle(.checkbox)
+                    if cfg.blurGlow {
+                        num("Umbral de luces", cfg.glowThreshold, 0...0.98, "%.2f") { $0.glowThreshold = $1 }
+                    }
+                }
+            }
+            .font(.caption)
+            DisclosureGroup("D · Color") {
+                opToggle("Activar", cfg.color, \.color)
+                if cfg.color.on {
+                    num("Cantidad de tinte", cfg.colorAmount, 0...1, "%.2f") { $0.colorAmount = $1 }
+                    ColorPicker("Tinte", selection: Binding(
+                        get: { Color(red: cfg.tint1[0], green: cfg.tint1[1], blue: cfg.tint1[2]) },
+                        set: { col in
+                            let ns = NSColor(col).usingColorSpace(.sRGB) ?? .white
+                            mutate { $0.tint1 = [Double(ns.redComponent), Double(ns.greenComponent), Double(ns.blueComponent)] }
+                        }))
+                    Toggle("Alternar con un segundo color", isOn: Binding(get: { cfg.alternateColors }, set: { v in mutate { $0.alternateColors = v } }))
+                        .toggleStyle(.checkbox)
+                    if cfg.alternateColors {
+                        ColorPicker("Segundo tinte", selection: Binding(
+                            get: { Color(red: cfg.tint2[0], green: cfg.tint2[1], blue: cfg.tint2[2]) },
+                            set: { col in
+                                let ns = NSColor(col).usingColorSpace(.sRGB) ?? .white
+                                mutate { $0.tint2 = [Double(ns.redComponent), Double(ns.greenComponent), Double(ns.blueComponent)] }
+                            }))
+                    }
+                }
+            }
+            .font(.caption)
+            DisclosureGroup("E · Luz") {
+                opToggle("Activar", cfg.light, \.light)
+                if cfg.light.on {
+                    num("Exposición (EV)", cfg.ev, -4...4, "%+.2f") { $0.ev = $1 }
+                    Toggle("Velo (ilumina también el negro)", isOn: Binding(get: { cfg.veil }, set: { v in mutate { $0.veil = v } }))
+                        .toggleStyle(.checkbox)
+                    Toggle("Alternar aclarar / oscurecer", isOn: Binding(get: { cfg.lightAlternate }, set: { v in mutate { $0.lightAlternate = v } }))
+                        .toggleStyle(.checkbox)
+                    Text("Los destellos repetidos pueden molestar a personas fotosensibles. Ningún ajuste lo garantiza; revisa siempre el resultado.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            DisclosureGroup("Salida") {
+                Picker("Modo", selection: Binding(get: { cfg.output }, set: { v in mutate { $0.output = v } })) {
+                    ForEach(PulseOutput.allCases) { Text($0.name).tag($0) }
+                }
+                Text("«Tiempo» (leer fotogramas anteriores o posteriores) llegará en una próxima versión.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        }
+    }
+}
+
+/// Banda temporal con la curva real del evaluador y los golpes.
+struct PulseBand: View {
+    let clip: Clip
+    let cfg: PulseConfig
+    let master: Double
+    let now: Double
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let lo = clip.kfStart
+            let span = max(0.001, clip.length)
+            let w = max(1, g.size.width), h = g.size.height
+            let evs = PulseEngine.events(cfg, from: lo, to: lo + span)
+            let n = Int(min(600, w))
+            let pts: [CGPoint] = (0...n).map { i in
+                let kt = lo + span * Double(i) / Double(n)
+                let v = min(1.5, PulseEngine.evaluate(cfg, master: max(0.001, master), kt: kt).envelope)
+                return CGPoint(x: CGFloat(i) / CGFloat(n) * w, y: h - 4 - CGFloat(v / 1.5) * (h - 8))
+            }
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 4).fill(Color(red: 0.03, green: 0.05, blue: 0.12))
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: h - 4))
+                    for pt in pts { path.addLine(to: pt) }
+                    path.addLine(to: CGPoint(x: w, y: h - 4))
+                }
+                .fill(Color(red: 0.1, green: 0.35, blue: 1).opacity(0.45))
+                Path { path in
+                    path.move(to: pts.first ?? .zero)
+                    for pt in pts { path.addLine(to: pt) }
+                }
+                .stroke(Color(red: 0.25, green: 0.5, blue: 1), lineWidth: 1.2)
+                ForEach(Array(evs.enumerated()), id: \.offset) { _, e in
+                    Rectangle().fill(Color.white.opacity(0.6))
+                        .frame(width: 1, height: 6)
+                        .offset(x: CGFloat((e.t - lo) / span) * w, y: 0)
+                }
+                Rectangle().fill(Color.red)
+                    .frame(width: 1.5, height: h)
+                    .offset(x: min(max(0, CGFloat((now - lo) / span) * w), w - 1.5))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                onSeek(lo + span * Double(max(0, min(1, v.location.x / w))))
+            })
         }
     }
 }
