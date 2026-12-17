@@ -13,12 +13,13 @@ struct EffectParam {
 }
 
 enum EffectKind: String, Codable, CaseIterable, Identifiable {
-    case pulse, color, bw, vignette, grain, blur, glitch, vhs, rgbSplit, shake, kenBurns, sharpen
+    case colorStudio, pulse, color, bw, vignette, grain, blur, glitch, vhs, rgbSplit, shake, kenBurns, sharpen
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
+        case .colorStudio: return "Color Studio"
         case .pulse: return "Pulse FX (golpes)"
         case .color: return "Corrección de color"
         case .bw: return "Blanco y negro"
@@ -36,6 +37,7 @@ enum EffectKind: String, Codable, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .colorStudio: return "camera.filters"
         case .pulse: return "bolt.fill"
         case .color: return "paintpalette"
         case .bw: return "circle.lefthalf.filled"
@@ -53,6 +55,9 @@ enum EffectKind: String, Codable, CaseIterable, Identifiable {
 
     var params: [EffectParam] {
         switch self {
+        case .colorStudio:
+            return [EffectParam(key: "fuerza", label: "Fuerza (todo el efecto)", min: 0, max: 1, def: 1),
+                    EffectParam(key: "creativo", label: "Intensidad del estilo", min: 0, max: 1.5, def: 1)]
         case .pulse:
             return [EffectParam(key: "intensidad", label: "Intensidad", min: 0, max: 2, def: 1),
                     EffectParam(key: "mezcla", label: "Mezcla", min: 0, max: 1, def: 1)]
@@ -97,11 +102,13 @@ struct Effect: Codable, Equatable, Identifiable {
     var values: [String: Double]
     var enabled = true
     var pulse: PulseConfig?
+    var studio: ColorStudioConfig?
 
     init(kind: EffectKind) {
         self.kind = kind
         self.values = Dictionary(uniqueKeysWithValues: kind.params.map { ($0.key, $0.def) })
         if kind == .pulse { pulse = PulseConfig.preset("Golpe deportivo") }
+        if kind == .colorStudio { studio = ColorStudioConfig.neutral() }
     }
 
     func v(_ key: String) -> Double {
@@ -263,6 +270,12 @@ enum FX {
         let frame = Int((t * 24).rounded(.down))
         for e in effects where e.enabled {
             switch e.kind {
+            case .colorStudio:
+                if let base = e.studio {
+                    let cfg = ColorPreview.shared.override(e.id) ?? base
+                    img = ColorStudio.render(img, ext: ext, config: cfg, t: t, strength: e.v("fuerza"),
+                                             creative: e.v("creativo"), skin: ColorPreview.shared.showSkin)
+                }
             case .pulse:
                 if let cfg = e.pulse {
                     img = pulse(img, ext, cfg, master: e.v("intensidad"), mix: e.v("mezcla"), kt: t + kfStart)

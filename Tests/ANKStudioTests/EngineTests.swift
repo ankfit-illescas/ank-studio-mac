@@ -737,4 +737,140 @@ final class EngineTests: XCTestCase {
         let L = TitleRenderer.layers(spec, CGSize(width: 1920, height: 1080))
         XCTAssertNotNil(L.text)
     }
+
+    // MARK: Color Studio
+
+    func testColorMath() {
+        let neutral = ColorStudioConfig.neutral()
+        // Neutro = identidad
+        for c in [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (0.2, 0.5, 0.8), (0.9, 0.3, 0.1), (0.5, 0.5, 0.5)] {
+            var x = c
+            for n in neutral.nodes { x = ColorMath.apply(n, x) }
+            XCTAssertEqual(x.0, c.0, accuracy: 1e-6); XCTAssertEqual(x.1, c.1, accuracy: 1e-6); XCTAssertEqual(x.2, c.2, accuracy: 1e-6)
+        }
+        // El orden importa (exposición y compresión de blancos no conmutan)
+        let ev = CSNode(.balance, ["exposicion": 1])
+        let wh = CSNode(.basics, ["blancos": -1])
+        let a = ColorMath.apply(wh, ColorMath.apply(ev, (0.5, 0.5, 0.5)))
+        let b = ColorMath.apply(ev, ColorMath.apply(wh, (0.5, 0.5, 0.5)))
+        XCTAssertGreaterThan(abs(a.0 - b.0), 0.01)
+        // Carácter: sombras frías, luces cálidas
+        let ch = CSNode(.character, ["caracter": 100, "proteccion": 0])
+        let dark = ColorMath.apply(ch, (0.2, 0.2, 0.2)), light = ColorMath.apply(ch, (0.8, 0.8, 0.8))
+        XCTAssertGreaterThan(dark.2, dark.0)
+        XCTAssertGreaterThan(light.0, light.2)
+        // Protección de piel: la piel cambia mucho menos
+        let skin = (0.86, 0.62, 0.50)
+        let unprot = ColorMath.apply(CSNode(.character, ["caracter": 100, "proteccion": 0]), skin)
+        let prot = ColorMath.apply(CSNode(.character, ["caracter": 100, "proteccion": 100]), skin)
+        func tintShift(_ x: (Double, Double, Double)) -> Double { abs((x.0 - x.2) - (skin.0 - skin.2)) }
+        print("piel sin proteger \(unprot) protegida \(prot)")
+        XCTAssertLessThan(tintShift(prot), tintShift(unprot) * 0.6)
+        // Unificar tonos alrededor de 0° sin saltos
+        let sq = CSNode(.blueSqueeze, ["cantidad": 100, "tono": 0])
+        let h1 = ColorMath.toHSV(ColorMath.apply(sq, ColorMath.fromHSV(350, 0.7, 0.8)).0,
+                                 ColorMath.apply(sq, ColorMath.fromHSV(350, 0.7, 0.8)).1,
+                                 ColorMath.apply(sq, ColorMath.fromHSV(350, 0.7, 0.8)).2).0
+        let h2 = ColorMath.toHSV(ColorMath.apply(sq, ColorMath.fromHSV(10, 0.7, 0.8)).0,
+                                 ColorMath.apply(sq, ColorMath.fromHSV(10, 0.7, 0.8)).1,
+                                 ColorMath.apply(sq, ColorMath.fromHSV(10, 0.7, 0.8)).2).0
+        print("tonos tras unificar: \(h1) \(h2)")
+        XCTAssertLessThan(abs(ColorMath.angDist(h1, 0)), 10)
+        XCTAssertLessThan(abs(ColorMath.angDist(h2, 0)), 10)
+        // Todas las recetas conservan la corrección del plano
+        var base = ColorStudioConfig.neutral()
+        if let i = base.nodes.firstIndex(where: { $0.kind == .balance }) { base.nodes[i].params["exposicion"] = 0.7 }
+        for name in ColorStudioConfig.recipeNames {
+            let (r, _) = ColorStudioConfig.recipe(name, keeping: base)
+            XCTAssertEqual(r.node(.balance)?.v("exposicion"), 0.7, name)
+        }
+        // LUT identidad
+        var txt = "LUT_3D_SIZE 2\n"
+        for b in 0...1 { for g in 0...1 { for r in 0...1 { txt += "\(r) \(g) \(b)\n" } } }
+        let lut = try! LUTStore.parse(txt)
+        let o = lut.sample(0.3, 0.6, 0.9)
+        XCTAssertEqual(o.0, 0.3, accuracy: 1e-6); XCTAssertEqual(o.1, 0.6, accuracy: 1e-6); XCTAssertEqual(o.2, 0.9, accuracy: 1e-6)
+        XCTAssertThrowsError(try LUTStore.parse("LUT_3D_SIZE 3\n0 0 0\n"))
+    }
+
+    func testColorStudioRender() async throws {
+        let (m, lm) = try await loadColor("gris", top: (60, 60, 60), bottom: (200, 200, 200))
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        var c = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        let plain = try await Self.frame(CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st), at: 1)
+        var e = Effect(kind: .colorStudio)
+        c.effects = [e]
+        // Neutro: igual que sin efecto (tolerancia de la tabla 3D)
+        let neu = try await Self.frame(CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: st), at: 1)
+        for (fx, fy) in [(0.5, 0.2), (0.5, 0.8)] {
+            let a = Self.sample(plain, fx, fy), b = Self.sample(neu, fx, fy)
+            XCTAssertLessThan(abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2), 6, "neutro \(a) vs \(b)")
+        }
+        // ANKFIT Acero: sombras más frías, luces más cálidas
+        let (cfg, strength) = ColorStudioConfig.recipe("ANKFIT Acero", keeping: e.studio)
+        e.studio = cfg
+        e.values["fuerza"] = strength
+        var cr = c
+        cr.effects = [e]
+        let graded = try await Self.frame(CompositionBuilder.build(clips: [cr], loaded: [m.id: lm], settings: st), at: 1)
+        let sh = Self.sample(graded, 0.5, 0.2), hl = Self.sample(graded, 0.5, 0.8)
+        print("Acero sombras \(sh) luces \(hl)")
+        XCTAssertGreaterThan(sh.2, sh.0)
+        XCTAssertGreaterThan(hl.0, hl.2)
+        // Fuerza cero = original
+        var c0 = cr
+        c0.effects[0].values["fuerza"] = 0
+        let zero = try await Self.frame(CompositionBuilder.build(clips: [c0], loaded: [m.id: lm], settings: st), at: 1)
+        XCTAssertEqual(Self.sample(zero, 0.5, 0.2).2, Self.sample(plain, 0.5, 0.2).2)
+        // Todas las recetas se dibujan y exportan; la previsualización coincide con el render
+        for name in ColorStudioConfig.recipeNames {
+            var cx = cr
+            let (rc, rs) = ColorStudioConfig.recipe(name)
+            cx.effects[0].studio = rc
+            cx.effects[0].values["fuerza"] = rs
+            _ = try await Self.frame(CompositionBuilder.build(clips: [cx], loaded: [m.id: lm], settings: st), at: 1.5)
+        }
+        let src = try await AVAssetImageGenerator(asset: lm.asset).image(at: CMTime(seconds: 1, preferredTimescale: 600)).image
+        let pv = try XCTUnwrap(ColorStudio.preview(src, config: cfg, strength: strength, creative: 1))
+        let pvs = Self.sample(pv, 0.5, 0.2)
+        XCTAssertLessThan(abs(pvs.0 - sh.0) + abs(pvs.2 - sh.2), 12, "Estudio \(pvs) vs render \(sh)")
+
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("color-\(UUID().uuidString).mp4")
+        let bx = CompositionBuilder.build(clips: [cr], loaded: [m.id: lm], settings: SeqSettings(width: 1080, height: 1920, fps: 30))
+        let s = try XCTUnwrap(AVAssetExportSession(asset: bx.composition, presetName: AVAssetExportPresetHighestQuality))
+        s.outputURL = out
+        s.outputFileType = .mp4
+        s.videoComposition = bx.videoComposition
+        await s.export()
+        XCTAssertEqual(s.status, .completed, "\(String(describing: s.error))")
+        let (re, _) = try await MediaLoader.load(out)
+        XCTAssertEqual(re.width, 1080); XCTAssertEqual(re.height, 1920)
+    }
+
+    func testAdjustmentLayer() async throws {
+        let (m, lm) = try await loadColor("rojo", top: (230, 20, 20))
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        let v = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        var adj = Clip(mediaId: Clip.adjustMediaID, track: 1, isAudioOnly: false, start: 1, inPoint: 0, outPoint: 1, linkedAudio: false)
+        adj.isAdjustment = true
+        var e = Effect(kind: .colorStudio)
+        e.studio?.nodes.insert(CSNode(.bw), at: 0)
+        adj.effects = [e]
+        var title = Clip(mediaId: Clip.titleMediaID, track: 2, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        var spec = TitleSpec.preset("Rótulo inferior")
+        spec.animIn = .none; spec.animOut = .none
+        spec.bandColor = RGBA(0.1, 0.3, 1, 1)
+        title.title = spec
+        let b = CompositionBuilder.build(clips: [v, adj, title], loaded: [m.id: lm], settings: st)
+        let inside = try await Self.frame(b, at: 1.5)
+        let outside = try await Self.frame(b, at: 2.5)
+        let g = Self.sample(inside, 0.5, 0.2), r = Self.sample(outside, 0.5, 0.2)
+        print("capa de ajuste dentro \(g) fuera \(r)")
+        XCTAssertLessThan(abs(g.0 - g.2), 12)      // gris dentro del rango
+        XCTAssertGreaterThan(r.0, 180)            // rojo fuera
+        // El título (por encima) conserva su color azul dentro del rango
+        let band = Self.sample(inside, 0.03, 0.82)
+        print("franja del título dentro de la capa de ajuste: \(band)")
+        XCTAssertGreaterThan(band.2, band.0 + 40)
+    }
 }

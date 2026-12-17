@@ -32,11 +32,13 @@ enum CompositionBuilder {
         var regions: [TransRegion] = []
         var nests: [Int: [NestPlace]] = [:]
         var titles: [Int: [Clip]] = [:]
+        var adjusts: [Int: [Clip]] = [:]
 
         func collectCuts(_ s: inout Set<Double>) {
             for ps in places.values { for p in ps { s.insert(p.clip.start); s.insert(p.clip.end) } }
             for r in regions { s.insert(r.start); s.insert(r.end) }
             for ts in titles.values { for c in ts { s.insert(c.start); s.insert(c.end) } }
+            for ts in adjusts.values { for c in ts { s.insert(c.start); s.insert(c.end) } }
             for ns in nests.values {
                 for n in ns {
                     s.insert(n.clip.start); s.insert(n.clip.end)
@@ -61,6 +63,8 @@ enum CompositionBuilder {
                     items.append(.group(GroupSpec(clip: n.clip, items: n.inner.items(at: m))))
                 } else if let tc = titles[lane]?.first(where: { $0.start <= m && m <= $0.end }) {
                     items.append(.title(TitleItem(clip: tc)))
+                } else if let ac = adjusts[lane]?.first(where: { $0.start <= m && m <= $0.end }) {
+                    items.append(.adjust(TitleItem(clip: ac)))
                 }
             }
             return items
@@ -172,8 +176,10 @@ enum CompositionBuilder {
 
             let ts = clips.filter { $0.videoLane == lane && $0.isTitle && $0.length > 0.001 }
             if !ts.isEmpty { set.titles[lane] = ts }
+            let adj = clips.filter { $0.videoLane == lane && $0.isAdjustment && $0.length > 0.001 }
+            if !adj.isEmpty { set.adjusts[lane] = adj }
 
-            let lc = clips.filter { $0.videoLane == lane && !$0.isNest && !$0.isTitle && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
+            let lc = clips.filter { $0.videoLane == lane && !$0.isNest && !$0.isTitle && !$0.isAdjustment && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
                 .sorted { $0.start < $1.start }
             guard !lc.isEmpty else { continue }
             var subs: [AVMutableCompositionTrack] = []

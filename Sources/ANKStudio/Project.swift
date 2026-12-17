@@ -271,7 +271,7 @@ final class Project: ObservableObject {
         var c = clips
         f(&c)
         if c != before {
-            pushUndo(before)
+            if studioBefore == nil { pushUndo(before) }
             clips = c
         }
     }
@@ -419,7 +419,7 @@ final class Project: ObservableObject {
         var c = clips
         ClipOps.resolveOverlaps(&c, priority: selection)
         clips = c
-        if before != clips { pushUndo(before) }
+        if before != clips && studioBefore == nil { pushUndo(before) }
     }
 
     func modifySelected(_ f: (inout Clip) -> Void) {
@@ -642,6 +642,201 @@ final class Project: ObservableObject {
         guard let e = target else { return }
         player.pause()
         seek(c.seqTime(e.t))
+    }
+
+    // MARK: Color Studio
+
+    /// Estado guardado al abrir el Estudio (Cancelar lo recupera; Aplicar crea un solo paso de deshacer).
+    private var studioBefore: [Clip]?
+    private var studioPlayhead: Double = 0
+    @Published var studioTarget: (clip: UUID, effect: UUID)?
+    @Published var showSkinOverlay = false {
+        didSet {
+            ColorPreview.shared.showSkin = showSkinOverlay
+            refreshFrame()
+        }
+    }
+
+    func openStudio(_ clipID: UUID, _ effectID: UUID) {
+        studioBefore = clips
+        studioPlayhead = transport.time
+        player.pause()
+        studioTarget = (clipID, effectID)
+    }
+
+    func applyStudio() {
+        if let before = studioBefore, before != clips { pushUndo(before) }
+        studioBefore = nil
+        studioTarget = nil
+        ColorPreview.shared.clearAll()
+        seek(studioPlayhead)
+    }
+
+    func cancelStudio() {
+        if let before = studioBefore { clips = before }
+        studioBefore = nil
+        studioTarget = nil
+        ColorPreview.shared.clearAll()
+        seek(studioPlayhead)
+    }
+
+    func modifyStudio(_ clipID: UUID, _ effectID: UUID, _ f: (inout ColorStudioConfig) -> Void) {
+        modifyClip(clipID) { c in
+            guard let i = c.effects.firstIndex(where: { $0.id == effectID }) else { return }
+            var cfg = c.effects[i].studio ?? ColorStudioConfig.neutral()
+            f(&cfg)
+            c.effects[i].studio = cfg
+        }
+    }
+
+    func applyRecipe(_ clipID: UUID, _ effectID: UUID, _ name: String) {
+        modifyClip(clipID) { c in
+            guard let i = c.effects.firstIndex(where: { $0.id == effectID }) else { return }
+            let (cfg, strength) = ColorStudioConfig.recipe(name, keeping: c.effects[i].studio)
+            c.effects[i].studio = cfg
+            c.effects[i].values["fuerza"] = strength
+        }
+    }
+
+    func applySavedStyle(_ clipID: UUID, _ effectID: UUID, _ s: StyleLibrary.Saved) {
+        modifyStudio(clipID, effectID) { $0 = StyleLibrary.apply(s, keeping: $0) }
+    }
+
+    /// Vista temporal al pasar el ratón por una receta (no cambia el proyecto).
+    func previewRecipe(_ clipID: UUID, _ effectID: UUID, _ cfg: ColorStudioConfig?) {
+        ColorPreview.shared.setOverride(effectID, cfg)
+        refreshFrame()
+    }
+
+    func saveStyle(_ c: ColorStudioConfig) {
+        let alert = NSAlert()
+        alert.messageText = "Guardar estilo"
+        alert.informativeText = "Se guarda el estilo sin la exposición ni el balance de este plano."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = c.recipe == "Neutro" ? "Mi estilo" : c.recipe + " (mío)"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Guardar")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        do {
+            try StyleLibrary.save(name, c)
+            message = "Estilo «\(name)» guardado."
+            objectWillChange.send()
+        } catch {
+            message = "No se pudo guardar el estilo: \(error.localizedDescription)"
+        }
+    }
+
+    func importLUT(_ clipID: UUID, _ effectID: UUID) {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
+        p.message = "Elige una LUT 3D (.cube)"
+        guard p.runModal() == .OK, let u = p.url else { return }
+        do {
+            let text = try String(contentsOf: u, encoding: .utf8)
+            let lut = try LUTStore.parse(text)
+            let dest = LUTLibrary.folder.appendingPathComponent(u.lastPathComponent)
+            if dest.path != u.path {
+                try? FileManager.default.removeItem(at: dest)
+                try FileManager.default.copyItem(at: u, to: dest)
+            }
+            var node = CSNode(.lut)
+            node.path = dest.path
+            modifyStudio(clipID, effectID) { cfg in
+                let at = cfg.nodes.firstIndex(where: { !$0.kind.isPointwise }) ?? cfg.nodes.count
+                cfg.nodes.insert(node, at: at)
+            }
+            message = "LUT \(lut.size)×\(lut.size)×\(lut.size) añadida a la cadena."
+        } catch {
+            message = "LUT no válida: \(error.localizedDescription)"
+        }
+    }
+
+    enum ColorCopyMode { case correction, style, chain }
+    private var colorClipboard: (ColorCopyMode, [CSNode])?
+
+    func copyColor(_ cfg: ColorStudioConfig, _ mode: ColorCopyMode) {
+        let nodes: [CSNode]
+        switch mode {
+        case .correction: nodes = cfg.nodes.filter { $0.kind.isCorrection }
+        case .style: nodes = cfg.nodes.filter { !$0.kind.isCorrection }
+        case .chain: nodes = cfg.nodes
+        }
+        colorClipboard = (mode, nodes)
+        message = mode == .correction ? "Corrección copiada." : mode == .style ? "Estilo copiado." : "Cadena completa copiada."
+    }
+
+    /// Pega en todos los clips seleccionados (añade Color Studio si no lo tienen).
+    func pasteColor() {
+        guard let cb = colorClipboard else { message = "No hay color copiado."; return }
+        let (mode, nodes) = cb
+        var count = 0
+        modifySelected { c in
+            guard !c.isAudioOnly else { return }
+            var i = c.effects.firstIndex(where: { $0.kind == .colorStudio })
+            if i == nil { c.effects.append(Effect(kind: .colorStudio)); i = c.effects.count - 1 }
+            guard let idx = i else { return }
+            var cfg = c.effects[idx].studio ?? ColorStudioConfig.neutral()
+            let fresh = nodes.map { n -> CSNode in var k = n; k.id = UUID(); return k }
+            switch mode {
+            case .chain: cfg.nodes = fresh
+            case .correction: cfg.nodes = fresh + cfg.nodes.filter { !$0.kind.isCorrection }
+            case .style: cfg.nodes = cfg.nodes.filter { $0.kind.isCorrection } + fresh
+            }
+            c.effects[idx].studio = cfg
+            count += 1
+        }
+        message = "Color pegado en \(count) clip(s)."
+    }
+
+    /// Fotograma de entrada para el Estudio y las miniaturas (lo que recibe el efecto).
+    func studioSourceFrame(_ clipID: UUID, _ effectID: UUID, maxWidth: CGFloat = 1280) async -> CGImage? {
+        guard let c = clips.first(where: { $0.id == clipID }) else { return nil }
+        let t = min(max(transport.time, c.start), max(c.start, c.end - 0.02))
+        if let lm = loaded[c.mediaId], lm.video != nil {
+            let gen = AVAssetImageGenerator(asset: lm.asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: maxWidth, height: maxWidth)
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+            return try? await gen.image(at: cm(c.mediaTime(at: t))).image
+        }
+        var others = clips
+        if let i = others.firstIndex(where: { $0.id == clipID }) { others[i].effects.removeAll { $0.id == effectID } }
+        let b = CompositionBuilder.build(clips: others, loaded: loaded, settings: settings, hiddenV: hiddenV, mutedA: mutedA)
+        guard b.composition.duration.seconds > 0 else { return nil }
+        let gen = AVAssetImageGenerator(asset: b.composition)
+        gen.videoComposition = b.videoComposition
+        gen.maximumSize = CGSize(width: maxWidth, height: maxWidth)
+        gen.requestedTimeToleranceBefore = .zero
+        gen.requestedTimeToleranceAfter = .zero
+        return try? await gen.image(at: cm(t)).image
+    }
+
+    func moveEffect(_ clipID: UUID, _ effectID: UUID, _ dir: Int) {
+        modifyClip(clipID) { c in
+            guard let i = c.effects.firstIndex(where: { $0.id == effectID }) else { return }
+            let j = i + dir
+            guard j >= 0, j < c.effects.count else { return }
+            c.effects.swapAt(i, j)
+        }
+    }
+
+    func addAdjustmentLayer() {
+        let t = transport.time
+        let busy = clips.filter { !$0.isAudioOnly && $0.start <= t + 0.01 && $0.end > t }.map(\.track)
+        let lane = min(Project.vCount - 1, (busy.max() ?? -1) + 1)
+        var c = Clip(mediaId: Clip.adjustMediaID, track: lane, isAudioOnly: false, start: t, inPoint: 0, outPoint: 5, linkedAudio: false)
+        c.isAdjustment = true
+        c.effects = [Effect(kind: .colorStudio)]
+        edit { cs in
+            cs.append(c)
+            ClipOps.resolveOverlaps(&cs, priority: [c.id])
+        }
+        selection = [c.id]
+        message = "Capa de ajuste en V\(lane + 1): afecta a todo lo que tiene debajo. Los títulos por encima no se tocan."
     }
 
     func addEffect(_ kind: EffectKind) {
@@ -1048,6 +1243,8 @@ final class Project: ObservableObject {
         s.audioTimePitchAlgorithm = .spectral
         s.shouldOptimizeForNetworkUse = fmt != .prores
         player.pause()
+        ColorPreview.shared.showSkin = false
+        ColorPreview.shared.clearAll()
         exportSession = s
         exportProgress = 0
         exportTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -1062,6 +1259,7 @@ final class Project: ObservableObject {
     }
 
     private func exportDone(url: URL, started: Date) {
+        ColorPreview.shared.showSkin = showSkinOverlay
         exportTimer?.invalidate()
         exportTimer = nil
         guard let s = exportSession else { return }

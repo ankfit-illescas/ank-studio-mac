@@ -86,6 +86,11 @@ struct VideoWorkspace: View {
             }
         }
         .sheet(isPresented: $p.showExport) { ExportSheet(p: p) }
+        .sheet(isPresented: Binding(get: { p.studioTarget != nil }, set: { if !$0 { p.cancelStudio() } })) {
+            if let t = p.studioTarget {
+                ColorStudioSheet(p: p, clipID: t.clip, effectID: t.effect)
+            }
+        }
     }
 }
 
@@ -648,6 +653,12 @@ struct InspectorView: View {
                 .toggleStyle(.checkbox)
                 Label(e.kind.name, systemImage: e.kind.icon).font(.callout.bold())
                 Spacer()
+                Button { p.moveEffect(c.id, e.id, -1) } label: { Image(systemName: "arrow.up") }
+                    .buttonStyle(.borderless)
+                    .help("Aplicar antes (subir)")
+                Button { p.moveEffect(c.id, e.id, 1) } label: { Image(systemName: "arrow.down") }
+                    .buttonStyle(.borderless)
+                    .help("Aplicar después (bajar)")
                 Button {
                     p.removeEffect(c.id, e.id)
                 } label: { Image(systemName: "trash") }
@@ -659,6 +670,9 @@ struct InspectorView: View {
             }
             if e.kind == .pulse, let cfg = e.pulse {
                 PulseEditor(p: p, t: t, clip: c, effect: e, cfg: cfg)
+            }
+            if e.kind == .colorStudio, let cfg = e.studio {
+                ColorQuickPanel(p: p, clip: c, effect: e, cfg: cfg)
             }
         }
         .padding(8)
@@ -692,6 +706,13 @@ struct EffectsPalette: View {
                 Text("Selecciona clips en la línea de tiempo y pulsa un efecto para aplicarlo.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                HStack {
+                    Button { p.addAdjustmentLayer(); openClip() } label: { Label("Capa de ajuste", systemImage: "square.stack.3d.up") }
+                        .help("Aplica Color Studio (u otros efectos) a todo lo que hay debajo")
+                    Button { p.pasteColor() } label: { Label("Pegar color", systemImage: "paintbrush") }
+                        .help("Pega la corrección, el estilo o la cadena copiados en los clips seleccionados")
+                }
+                .controlSize(.small)
                 Text("EFECTOS DE VÍDEO").font(.caption.bold()).foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], spacing: 6) {
                     ForEach(EffectKind.allCases) { k in
@@ -1382,5 +1403,455 @@ struct TitleInspector: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+// MARK: - Color Studio · modo rápido (pestaña Clip)
+
+struct ColorQuickPanel: View {
+    @ObservedObject var p: Project
+    let clip: Clip
+    let effect: Effect
+    let cfg: ColorStudioConfig
+    @State private var src: CGImage?
+    @State private var thumbs: [String: NSImage] = [:]
+    @State private var styles: [StyleLibrary.Saved] = StyleLibrary.all()
+
+    private func q(_ label: String, _ kind: CSKind, _ key: String, _ range: ClosedRange<Double>, _ fmt: String = "%.0f") -> some View {
+        let node = cfg.node(kind)
+        let v = node?.v(key) ?? 0
+        return HStack(spacing: 4) {
+            Text(label).font(.caption).lineLimit(1).frame(width: 104, alignment: .leading)
+            Slider(value: Binding(get: { v }, set: { nv in
+                p.modifyStudio(clip.id, effect.id) { c in
+                    if let i = c.nodes.firstIndex(where: { $0.kind == kind }) { c.nodes[i].params[key] = nv }
+                }
+            }), in: range, onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+            .disabled(node == nil)
+            Text(String(format: fmt, v)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+        }
+        .onTapGesture(count: 2) {
+            p.modifyStudio(clip.id, effect.id) { c in
+                if let i = c.nodes.firstIndex(where: { $0.kind == kind }) { c.nodes[i].params[key] = CSNode(kind).v(key) }
+            }
+        }
+        .help("Doble clic en el nombre para restablecer")
+    }
+
+    private func makeThumbs() async {
+        guard let s = await p.studioSourceFrame(clip.id, effect.id, maxWidth: 220) else { return }
+        src = s
+        for name in ColorStudioConfig.recipeNames {
+            let (c, strength) = ColorStudioConfig.recipe(name, keeping: cfg)
+            if let cg = ColorStudio.preview(s, config: c, strength: strength, creative: effect.v("creativo")) {
+                thumbs[name] = NSImage(cgImage: cg, size: .zero)
+            }
+            await Task.yield()
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Receta: ").font(.caption) + Text(cfg.recipe).font(.caption.bold())
+                if cfg.isCustom {
+                    Text("· Personalizado").font(.caption).foregroundStyle(.orange)
+                    Button("Reconstruir") { p.modifyStudio(clip.id, effect.id) { $0.rebuildQuick() } }
+                        .controlSize(.mini)
+                        .help("Vuelve a poner los controles rápidos que faltan sin borrar tus cambios")
+                }
+            }
+            Text("Entrada: Rec.709 SDR. Los vídeos HDR del iPhone llegan ya convertidos a SDR por el sistema.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(ColorStudioConfig.recipeNames, id: \.self) { name in
+                        Button { p.applyRecipe(clip.id, effect.id, name) } label: {
+                            VStack(spacing: 2) {
+                                ZStack {
+                                    Color(white: 0.3)
+                                    if let img = thumbs[name] { Image(nsImage: img).resizable().aspectRatio(contentMode: .fit) }
+                                }
+                                .frame(width: 96, height: 54)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(cfg.recipe == name ? Color.blue : .clear, lineWidth: 2))
+                                Text(name).font(.system(size: 9)).lineLimit(1).frame(width: 96)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { inside in
+                            if inside {
+                                p.previewRecipe(clip.id, effect.id, ColorStudioConfig.recipe(name, keeping: cfg).0)
+                            } else {
+                                p.previewRecipe(clip.id, effect.id, nil)
+                            }
+                        }
+                    }
+                }
+            }
+            if !styles.isEmpty {
+                Menu("Mis estilos") {
+                    ForEach(styles, id: \.name) { s in Button(s.name) { p.applySavedStyle(clip.id, effect.id, s) } }
+                }
+                .fixedSize()
+            }
+            Group {
+                q("Carácter", .character, "caracter", 0...100)
+                q("Matiz del estilo", .character, "matiz", -100...100)
+                q("Protección de piel", .character, "proteccion", 0...100)
+                q("Profundidad", .depth, "profundidad", -100...100)
+                q("Lavado", .bleach, "lavado", -100...100)
+                q("Negros levantados", .fade, "negros", 0...100)
+                q("Unificar azules", .blueSqueeze, "cantidad", 0...100)
+                q("Unificar piel", .skinSqueeze, "cantidad", 0...100)
+                q("Viñeta", .vignette, "fuerza", 0...100)
+            }
+            Divider()
+            Group {
+                q("Exposición", .balance, "exposicion", -4...4, "%+.2f")
+                q("Frío ↔ cálido", .balance, "temperatura", -1...1, "%+.2f")
+                q("Verde ↔ magenta", .balance, "verdeMagenta", -1...1, "%+.2f")
+                q("Piel rosa ↔ amarilla", .skinTone, "amarilloRosa", -100...100)
+            }
+            Toggle("Mostrar selección de piel (solo en pantalla)", isOn: $p.showSkinOverlay)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+            HStack(spacing: 6) {
+                Button { p.openStudio(clip.id, effect.id) } label: { Label("Abrir en Estudio", systemImage: "rectangle.3.group") }
+                    .buttonStyle(.borderedProminent)
+                Button("Guardar estilo") { p.saveStyle(cfg); styles = StyleLibrary.all() }
+                Menu("Copiar") {
+                    Button("Solo la corrección") { p.copyColor(cfg, .correction) }
+                    Button("Solo el estilo") { p.copyColor(cfg, .style) }
+                    Button("Toda la cadena") { p.copyColor(cfg, .chain) }
+                }
+                .fixedSize()
+            }
+            .controlSize(.small)
+        }
+        .task(id: clip.id) { await makeThumbs() }
+    }
+}
+
+// MARK: - Color Studio · Estudio
+
+struct ColorStudioSheet: View {
+    @ObservedObject var p: Project
+    let clipID: UUID
+    let effectID: UUID
+    @State private var src: CGImage?
+    @State private var shown: NSImage?
+    @State private var scopes: Scopes.Result?
+    @State private var selected: UUID?
+    @State private var split = 1.0
+    @State private var holdOriginal = false
+    @State private var thumbs: [String: NSImage] = [:]
+    @State private var styles = StyleLibrary.all()
+    @State private var loading = true
+
+    private var clip: Clip? { p.clips.first { $0.id == clipID } }
+    private var effect: Effect? { clip?.effects.first { $0.id == effectID } }
+    private var cfg: ColorStudioConfig { effect?.studio ?? ColorStudioConfig.neutral() }
+    private var renderKey: String {
+        guard let e = effect else { return "" }
+        let d = (try? JSONEncoder().encode(e)) ?? Data()
+        return "\(d.hashValue)|\(split)|\(holdOriginal)|\(p.showSkinOverlay)"
+    }
+
+    private func mutate(_ f: (inout ColorStudioConfig) -> Void) { p.modifyStudio(clipID, effectID, f) }
+
+    private func rerender() {
+        guard let s = src, let e = effect else { return }
+        let c = ColorPreview.shared.override(effectID) ?? cfg
+        let strength = holdOriginal ? 0 : e.v("fuerza")
+        if let out = ColorStudio.preview(s, config: c, strength: strength, creative: e.v("creativo"),
+                                         skin: p.showSkinOverlay, split: split) {
+            shown = NSImage(cgImage: out, size: .zero)
+            if let clean = ColorStudio.preview(s, config: c, strength: strength, creative: e.v("creativo")) {
+                scopes = Scopes.compute(clean)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                gallery.frame(width: 190)
+                Divider()
+                viewer
+                Divider()
+                inspector.frame(width: 290)
+            }
+            Divider()
+            chain.frame(height: 150)
+            Divider()
+            HStack {
+                Text("Arrastra con las flechas para cambiar el orden: el resultado cambia. Lo que ves aquí es lo que se exporta.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Guardar estilo") { p.saveStyle(cfg); styles = StyleLibrary.all() }
+                Button("Cancelar") { p.cancelStudio() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Aplicar") { p.applyStudio() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(10)
+        }
+        .frame(minWidth: 1180, minHeight: 760)
+        .background(Color(red: 0.04, green: 0.05, blue: 0.08))
+        .task {
+            src = await p.studioSourceFrame(clipID, effectID)
+            loading = false
+            rerender()
+            if let s = await p.studioSourceFrame(clipID, effectID, maxWidth: 200) {
+                for name in ColorStudioConfig.recipeNames {
+                    let (c, st) = ColorStudioConfig.recipe(name, keeping: cfg)
+                    if let cg = ColorStudio.preview(s, config: c, strength: st, creative: effect?.v("creativo") ?? 1) {
+                        thumbs[name] = NSImage(cgImage: cg, size: .zero)
+                    }
+                    await Task.yield()
+                }
+            }
+        }
+        .onChange(of: renderKey) { _, _ in rerender() }
+    }
+
+    // ---- Izquierda: galería
+    private var gallery: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("RECETAS").font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(ColorStudioConfig.recipeNames, id: \.self) { name in
+                    Button { p.applyRecipe(clipID, effectID, name) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ZStack {
+                                Color(white: 0.3)
+                                if let img = thumbs[name] { Image(nsImage: img).resizable().aspectRatio(contentMode: .fit) }
+                            }
+                            .frame(height: 90)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(cfg.recipe == name ? Color.blue : .clear, lineWidth: 2))
+                            Text(name).font(.caption)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { inside in
+                        ColorPreview.shared.setOverride(effectID, inside ? ColorStudioConfig.recipe(name, keeping: cfg).0 : nil)
+                        rerender()
+                    }
+                }
+                if !styles.isEmpty {
+                    Text("MIS ESTILOS").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, 6)
+                    ForEach(styles, id: \.name) { s in
+                        Button(s.name) { p.applySavedStyle(clipID, effectID, s) }.buttonStyle(.link)
+                    }
+                }
+                Button("Abrir carpeta de estilos") { NSWorkspace.shared.open(StyleLibrary.folder) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+            .padding(10)
+        }
+    }
+
+    // ---- Centro: visor + instrumentos
+    private var viewer: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Color(white: 0.32)   // gris neutro alrededor para juzgar el color
+                if let img = shown {
+                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fit).padding(18)
+                } else if loading {
+                    ProgressView()
+                } else {
+                    Text("No hay imagen en el cabezal para este clip.").foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("Después").font(.caption)
+                Slider(value: $split, in: 0...1).frame(maxWidth: 260)
+                Text("Antes").font(.caption)
+                Spacer()
+                Text("Mantén pulsado para ver el original")
+                    .font(.caption)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(holdOriginal ? Color.blue.opacity(0.6) : Color.white.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .onLongPressGesture(minimumDuration: 0.05, pressing: { holdOriginal = $0 }, perform: {})
+                Toggle("Piel", isOn: $p.showSkinOverlay).toggleStyle(.checkbox).font(.caption)
+            }
+            .padding(.horizontal, 10)
+            HStack(spacing: 10) {
+                scope("Forma de onda (luminancia)", scopes?.waveform, aspect: 2)
+                scope("Histograma RGB", scopes?.histogram, aspect: 2.56)
+                scope("Vectorscopio", scopes?.vectorscope, aspect: 1)
+                if let s = scopes {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Recorte").font(.caption.bold())
+                        Text(String(format: "Luces %.1f %%", s.clippedHigh * 100)).font(.caption)
+                            .foregroundStyle(s.clippedHigh > 0.01 ? Color.red : Color.secondary)
+                        Text(String(format: "Negros %.1f %%", s.clippedLow * 100)).font(.caption)
+                            .foregroundStyle(s.clippedLow > 0.01 ? Color.red : Color.secondary)
+                        Text("Línea naranja del vectorscopio: tonos de piel (orientativa)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .frame(width: 150)
+                }
+            }
+            .frame(height: 120)
+            .padding([.horizontal, .bottom], 10)
+        }
+    }
+
+    private func scope(_ title: String, _ img: CGImage?, aspect: CGFloat) -> some View {
+        VStack(spacing: 2) {
+            ZStack {
+                Color.black
+                if let img { Image(nsImage: NSImage(cgImage: img, size: .zero)).resizable().interpolation(.none) }
+            }
+            .aspectRatio(aspect, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
+        }
+    }
+
+    // ---- Derecha: herramienta seleccionada
+    private var inspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let e = effect {
+                    Text("Fuerza total").font(.caption.bold())
+                    Slider(value: Binding(get: { e.v("fuerza") }, set: { v in
+                        p.modifyClip(clipID) { c in
+                            if let i = c.effects.firstIndex(where: { $0.id == effectID }) { c.effects[i].values["fuerza"] = v }
+                        }
+                    }), in: 0...1)
+                    Text("Intensidad del estilo").font(.caption.bold())
+                    Slider(value: Binding(get: { e.v("creativo") }, set: { v in
+                        p.modifyClip(clipID) { c in
+                            if let i = c.effects.firstIndex(where: { $0.id == effectID }) { c.effects[i].values["creativo"] = v }
+                        }
+                    }), in: 0...1.5)
+                    Divider()
+                }
+                if let id = selected, let n = cfg.nodes.first(where: { $0.id == id }) {
+                    Label(n.kind.name, systemImage: n.kind.icon).font(.headline)
+                    HStack {
+                        Text("Mezcla").font(.caption).frame(width: 90, alignment: .leading)
+                        Slider(value: Binding(get: { n.mix }, set: { v in
+                            mutate { c in if let i = c.nodes.firstIndex(where: { $0.id == id }) { c.nodes[i].mix = v } }
+                        }), in: 0...1)
+                    }
+                    ForEach(n.kind.params, id: \.key) { prm in
+                        HStack(spacing: 4) {
+                            Text(prm.label).font(.caption).lineLimit(1).frame(width: 110, alignment: .leading)
+                            Slider(value: Binding(get: { n.v(prm.key) }, set: { v in
+                                mutate { c in if let i = c.nodes.firstIndex(where: { $0.id == id }) { c.nodes[i].params[prm.key] = v } }
+                            }), in: prm.min...prm.max)
+                            Text(String(format: "%.2f", n.v(prm.key))).font(.caption.monospacedDigit()).frame(width: 42, alignment: .trailing)
+                        }
+                        .onTapGesture(count: 2) {
+                            mutate { c in if let i = c.nodes.firstIndex(where: { $0.id == id }) { c.nodes[i].params[prm.key] = prm.def } }
+                        }
+                    }
+                    if n.kind == .lut {
+                        Text(n.path.map { ($0 as NSString).lastPathComponent } ?? "Sin archivo").font(.caption)
+                        if let path = n.path, LUTStore.shared.load(path) == nil {
+                            Text("⚠︎ No se encuentra la LUT o no es válida.").font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                    Button("Restablecer esta herramienta") {
+                        mutate { c in
+                            if let i = c.nodes.firstIndex(where: { $0.id == id }) {
+                                var fresh = CSNode(n.kind)
+                                fresh.id = n.id
+                                fresh.path = n.path
+                                c.nodes[i] = fresh
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    Text("Doble clic en el nombre de un control para restablecerlo.").font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text("Elige una herramienta en la cadena de abajo para ver sus controles.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    // ---- Abajo: cadena
+    private var chain: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                endCard("Entrada", "Rec.709 SDR")
+                ForEach(Array(cfg.nodes.enumerated()), id: \.element.id) { idx, n in
+                    nodeCard(n, idx)
+                }
+                Menu {
+                    ForEach(CSKind.allCases.filter { $0 != .lut }) { k in
+                        Button { mutate { $0.nodes.append(CSNode(k)) } } label: { Label(k.name, systemImage: k.icon) }
+                    }
+                    Divider()
+                    Button("LUT desde archivo .cube…") { p.importLUT(clipID, effectID) }
+                } label: {
+                    Label("Añadir", systemImage: "plus")
+                }
+                .fixedSize()
+                endCard("Salida", "Rec.709 SDR")
+            }
+            .padding(10)
+        }
+    }
+
+    private func endCard(_ title: String, _ sub: String) -> some View {
+        VStack(spacing: 4) {
+            Text(title).font(.caption.bold())
+            Text(sub).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(width: 90, height: 110)
+        .background(Color.white.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func nodeCard(_ n: CSNode, _ idx: Int) -> some View {
+        let isSel = selected == n.id
+        let warn = n.kind == .lut && (n.path.map { LUTStore.shared.load($0) == nil } ?? true)
+        return VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: n.kind.icon)
+                Text(n.kind.name).font(.caption.bold()).lineLimit(2)
+                if warn { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+            }
+            .frame(height: 30)
+            Toggle("Activa", isOn: Binding(get: { n.enabled }, set: { v in
+                mutate { c in if let i = c.nodes.firstIndex(where: { $0.id == n.id }) { c.nodes[i].enabled = v } }
+            }))
+            .toggleStyle(.checkbox)
+            .font(.caption2)
+            Text("Mezcla \(Int(n.mix * 100)) %").font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Button { mutate { c in if idx > 0 { c.nodes.swapAt(idx, idx - 1) } } } label: { Image(systemName: "chevron.left") }
+                    .help("Mover antes")
+                Button { mutate { c in if idx < c.nodes.count - 1 { c.nodes.swapAt(idx, idx + 1) } } } label: { Image(systemName: "chevron.right") }
+                    .help("Mover después")
+                Button { mutate { c in var d = n; d.id = UUID(); c.nodes.insert(d, at: idx + 1) } } label: { Image(systemName: "plus.square.on.square") }
+                    .help("Duplicar")
+                Button { mutate { c in c.nodes.removeAll { $0.id == n.id } }; if selected == n.id { selected = nil } } label: { Image(systemName: "trash") }
+                    .help("Borrar")
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+        .padding(6)
+        .frame(width: 140, height: 110)
+        .background(isSel ? Color.blue.opacity(0.3) : Color.white.opacity(n.enabled ? 0.08 : 0.03))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSel ? Color.blue : Color.clear, lineWidth: 2))
+        .contentShape(Rectangle())
+        .onTapGesture { selected = n.id }
     }
 }

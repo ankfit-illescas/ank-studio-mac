@@ -52,6 +52,7 @@ enum RenderItem: @unchecked Sendable {
     case transition(TransSpec)
     case group(GroupSpec)
     case title(TitleItem)
+    case adjust(TitleItem)
 
     func collectTracks(_ ids: inout Set<CMPersistentTrackID>) {
         switch self {
@@ -61,7 +62,7 @@ enum RenderItem: @unchecked Sendable {
             if let b = s.b { ids.insert(b.trackID) }
         case .group(let g):
             for it in g.items { it.collectTracks(&ids) }
-        case .title:
+        case .title, .adjust:
             break
         }
     }
@@ -158,6 +159,13 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 }
                 img = FX.motion(live.motion, img, rect).cropped(to: rect)
                 canvas = img.composited(over: canvas)
+            case .adjust(let ai):
+                // Capa de ajuste: procesa lo que hay debajo (los títulos de encima no se tocan)
+                let live = (RenderStore.shared.clip(ai.clip.id) ?? ai.clip).animated(at: t)
+                guard !live.effects.isEmpty else { continue }
+                let processed = FX.apply(live.effects, to: canvas, ext: rect, t: t - ai.clip.start, length: ai.clip.length,
+                                         kfStart: live.kfStart).cropped(to: rect)
+                canvas = FX.opacity(processed, live.motion.opacity).composited(over: canvas).cropped(to: rect)
             case .title(let ti):
                 let live = (RenderStore.shared.clip(ti.clip.id) ?? ti.clip).animated(at: t)
                 guard let spec = live.title else { continue }
