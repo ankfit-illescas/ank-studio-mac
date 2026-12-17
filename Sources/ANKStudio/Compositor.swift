@@ -191,6 +191,10 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let ext = img.extent.intersection(rect)
         guard !ext.isEmpty else { return nil }
         img = img.cropped(to: ext)
+        // Stable Cam va primero: corrige la imagen de origen antes de color, golpes, títulos…
+        if let st = live.effects.first(where: { $0.kind == .stabilize && $0.enabled }), let cfg = st.stab {
+            img = FX.stabilize(img, ext: ext, cfg: cfg, mediaTime: live.mediaTime(at: t))
+        }
         if !live.effects.isEmpty {
             img = FX.apply(live.effects, to: img, ext: ext, t: t - l.clip.start, length: l.clip.length, kfStart: live.kfStart)
         }

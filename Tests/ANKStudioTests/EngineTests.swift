@@ -886,4 +886,232 @@ final class EngineTests: XCTestCase {
         }
         XCTAssertTrue(found, "no se encontró la franja del título")
     }
+
+    // MARK: Stable Cam
+
+    /// Vídeo sintético: textura que se desplaza según `offset(frame)` (la cámara se mueve), un cuadrado blanco que
+    /// cruza por su cuenta (sujeto) y, opcionalmente, un corte a otro fondo.
+    static func makeShaky(_ url: URL, frames: Int, offset: (Int) -> (Int, Int), object: Bool = false,
+                          cutAt: Int? = nil, flat: Bool = false) async throws {
+        let w = 640, h = 360
+        try? FileManager.default.removeItem(at: url)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 12_000_000]
+        ])
+        let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h
+        ])
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        func tex(_ x: Int, _ y: Int, _ seed: Int) -> UInt8 {
+            let bx = (x &+ 10_000) / 7, by = (y &+ 10_000) / 7
+            var hsh = UInt32(truncatingIfNeeded: bx &* 73856093 ^ by &* 19349663 ^ seed &* 83492791)
+            hsh = (hsh ^ (hsh >> 13)) &* 1274126177
+            let n = Int(hsh & 0xFF)
+            let wave = Int(40 * sin(Double(x) * 0.05) + 40 * cos(Double(y) * 0.07))
+            return UInt8(max(0, min(255, n / 2 + 64 + wave)))
+        }
+        for f in 0..<frames {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var pb: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, ad.pixelBufferPool!, &pb)
+            let buf = pb!
+            CVPixelBufferLockBaseAddress(buf, [])
+            let base = CVPixelBufferGetBaseAddress(buf)!.assumingMemoryBound(to: UInt8.self)
+            let bpr = CVPixelBufferGetBytesPerRow(buf)
+            let (ox, oy) = offset(f)
+            let seed = (cutAt != nil && f >= cutAt!) ? 99 : 7
+            let objX = 40 + f * 5, objY = 150
+            for y in 0..<h {
+                for x in 0..<w {
+                    var v = flat ? 128 : tex(x + ox, y + oy, seed)
+                    if object && x >= objX && x < objX + 70 && y >= objY && y < objY + 70 { v = 250 }
+                    let o = y * bpr + x * 4
+                    base[o] = v; base[o + 1] = v; base[o + 2] = v; base[o + 3] = 255
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buf, [])
+            ad.append(buf, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: 30))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+    }
+
+    func testSimConventions() {
+        // El contenido se desplaza 10 px a la derecha y el objetivo está quieto: la corrección lo mueve 10 a la izquierda
+        let P = Sim(tx: 10, ty: 0)
+        let C = Sim.identity.compose(P.inverse)
+        XCTAssertEqual(C.apply(100, 50).0, 90, accuracy: 1e-9)
+        // Composición y descomposición alrededor del centro
+        let s = Sim.from(dx: 3, dy: -2, ang: 0.1, ls: log(1.05), cx: 240, cy: 135)
+        let pr = s.params(cx: 240, cy: 135)
+        XCTAssertEqual(pr.dx, 3, accuracy: 1e-9); XCTAssertEqual(pr.ang, 0.1, accuracy: 1e-9); XCTAssertEqual(exp(pr.ls), 1.05, accuracy: 1e-9)
+        let id = s.compose(s.inverse)
+        XCTAssertEqual(id.a, 1, accuracy: 1e-9); XCTAssertEqual(id.tx, 0, accuracy: 1e-9)
+    }
+
+    func testStabilizer() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("stab-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let n = 90
+        // Paneo continuo de 2 px/fotograma con vibración conocida
+        func jitter(_ f: Int) -> (Int, Int) {
+            let jx = Int((6 * sin(Double(f) * 1.7) + 3 * sin(Double(f) * 4.3)).rounded())
+            let jy = Int((5 * cos(Double(f) * 2.1)).rounded())
+            return (jx, jy)
+        }
+        let panURL = dir.appendingPathComponent("paneo.mov")
+        try await Self.makeShaky(panURL, frames: n, offset: { f in let j = jitter(f); return (2 * f + j.0, j.1) }, object: true)
+        let (pm, plm) = try await MediaLoader.load(panURL)
+        let cfg = StabConfig()
+        let t0 = Date()
+        let tr = try await StabAnalyzer.analyze(plm, range: 0...pm.duration, cfg: cfg, key: "prueba-paneo") { _ in }
+        let secs = Date().timeIntervalSince(t0)
+        print(String(format: "Análisis: %d fotogramas %dx%d en %.2f s (%.1f ms/fotograma)", tr.frames.count, tr.width, tr.height, secs, secs / Double(tr.frames.count) * 1000))
+        XCTAssertEqual(tr.frames.count, n)
+        let k = Double(tr.width) / 640
+        // Error de la estimación frente al movimiento real del contenido (la cámara va a +x, el contenido a −x)
+        var se = 0.0, cnt = 0
+        for f in 1..<n {
+            let truthX = -Double((2 * f + jitter(f).0) - (2 * (f - 1) + jitter(f - 1).0)) * k
+            let truthY = -Double(jitter(f).1 - jitter(f - 1).1) * k
+            let m = tr.frames[f].m
+            se += pow(m.tx - truthX, 2) + pow(m.ty - truthY, 2)
+            cnt += 1
+        }
+        let rmsEst = sqrt(se / Double(cnt))
+        print(String(format: "Error RMS de la estimación por fotograma: %.3f px de análisis", rmsEst))
+        XCTAssertLessThan(rmsEst, 0.6)
+
+        // Trayectoria: vibración frente al paneo ideal, antes y después
+        var c2 = cfg
+        c2.smoothness = 40
+        c2.framing = .stabilizeOnly
+        let r = StabSolver.resolve(tr, c2)
+        var before = 0.0, after = 0.0
+        var Pacc = Sim.identity
+        var ideal = [Double](), measured = [Double](), corrected = [Double]()
+        for f in 0..<n {
+            if f > 0 { Pacc = tr.frames[f].m.compose(Pacc) }
+            let idealX = -Double(2 * f) * k                       // contenido con el paneo perfecto
+            let measX = Pacc.apply(Double(tr.width) / 2, Double(tr.height) / 2).0 - Double(tr.width) / 2
+            let corrX = r.transforms[f].compose(Pacc).apply(Double(tr.width) / 2, Double(tr.height) / 2).0 - Double(tr.width) / 2
+            ideal.append(idealX); measured.append(measX); corrected.append(corrX)
+        }
+        // Se compara la parte central (los extremos tienen menos vecinos para suavizar)
+        for f in 15..<(n - 15) {
+            before += pow(measured[f] - ideal[f], 2)
+            after += pow(corrected[f] - ideal[f], 2)
+        }
+        let rb = sqrt(before / Double(n - 30)), ra = sqrt(after / Double(n - 30))
+        let kept = (corrected[n - 16] - corrected[15]) / (ideal[n - 16] - ideal[15])
+        print(String(format: "Vibración RMS frente al paneo ideal: antes %.2f px, después %.2f px; paneo conservado %.0f %%", rb, ra, kept * 100))
+        XCTAssertLessThan(ra, rb * 0.5)
+        XCTAssertGreaterThan(kept, 0.85)
+        XCTAssertLessThan(kept, 1.15)
+
+        // Suavidad 0: devuelve exactamente la fuente
+        var c0 = cfg
+        c0.smoothness = 0
+        let r0 = StabSolver.resolve(tr, c0)
+        XCTAssertTrue(r0.transforms.allSatisfy { abs($0.a - 1) < 1e-9 && abs($0.tx) < 1e-9 && abs($0.ty) < 1e-9 })
+        XCTAssertEqual(r0.zoom, 1, accuracy: 1e-9)
+
+        // Límite de ampliación: nunca se pasa y avisa de los fotogramas reducidos
+        var cz = cfg
+        cz.smoothness = 100
+        cz.maxZoom = 1.03
+        let rz = StabSolver.resolve(tr, cz)
+        print("Ampliación con límite 103 %: \(rz.zoom), fotogramas reducidos \(rz.reducedFrames)")
+        XCTAssertLessThanOrEqual(rz.zoom, 1.03 + 1e-6)
+
+        // En la composición: se dibuja, y la previsualización usa la misma trayectoria
+        var sc = c2
+        sc.framing = .cropZoom
+        sc.maxZoom = 1.1
+        let key = "prueba-paneo-\(UUID().uuidString)"
+        var tr2 = tr
+        tr2.key = key
+        StabStore.shared.put(tr2)
+        sc.analysisKey = key
+        var clip = Clip(mediaId: pm.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: pm.duration, linkedAudio: false)
+        var e = Effect(kind: .stabilize)
+        e.stab = sc
+        clip.effects = [e]
+        let b = CompositionBuilder.build(clips: [clip], loaded: [pm.id: plm], settings: SeqSettings(width: 640, height: 360, fps: 30))
+        for t in [0.5, 1.5, 2.5] {
+            let img = try await Self.frame(b, at: t)
+            let corner = Self.sample(img, 0.01, 0.01)
+            XCTAssertGreaterThan(corner.0 + corner.1 + corner.2, 15, "con «recortar y ampliar» no deben verse bordes negros")
+        }
+    }
+
+    func testStabilizerStillCameraAndCuts() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("stab2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // 1. Cámara quieta y sujeto en movimiento: el fondo no debe perseguir al sujeto
+        let still = dir.appendingPathComponent("quieta.mov")
+        try await Self.makeShaky(still, frames: 60, offset: { _ in (0, 0) }, object: true)
+        let (sm, slm) = try await MediaLoader.load(still)
+        let tr = try await StabAnalyzer.analyze(slm, range: 0...sm.duration, cfg: StabConfig(), key: "quieta") { _ in }
+        let maxMove = tr.frames.dropFirst().map { hypot($0.m.tx, $0.m.ty) }.max() ?? 0
+        print(String(format: "Cámara quieta con sujeto moviéndose: movimiento máximo estimado %.3f px", maxMove))
+        XCTAssertLessThan(maxMove, 0.5)
+
+        // 2. Corte brusco a otro fondo: se detecta y no se usan puntos del plano anterior
+        let cut = dir.appendingPathComponent("corte.mov")
+        try await Self.makeShaky(cut, frames: 60, offset: { f in (f % 3, 0) }, cutAt: 30)
+        let (cm2, clm) = try await MediaLoader.load(cut)
+        let tc = try await StabAnalyzer.analyze(clm, range: 0...cm2.duration, cfg: StabConfig(), key: "corte") { _ in }
+        let cuts = tc.frames.enumerated().filter { $0.element.cut && $0.offset > 0 }.map(\.offset)
+        print("Cortes detectados en los fotogramas: \(cuts)")
+        XCTAssertTrue(cuts.contains(where: { abs($0 - 30) <= 1 }))
+        XCTAssertLessThanOrEqual(cuts.count, 2)
+        let rc = StabSolver.resolve(tc, StabConfig())
+        XCTAssertEqual(rc.cuts, 1)
+
+        // 3. Sin textura: sin saltos de zoom ni matrices inválidas
+        let flat = dir.appendingPathComponent("liso.mov")
+        try await Self.makeShaky(flat, frames: 30, offset: { _ in (0, 0) }, flat: true)
+        let (fm, flm) = try await MediaLoader.load(flat)
+        let tf = try await StabAnalyzer.analyze(flm, range: 0...fm.duration, cfg: StabConfig(), key: "liso") { _ in }
+        let rf = StabSolver.resolve(tf, StabConfig())
+        XCTAssertEqual(rf.zoom, 1, accuracy: 1e-6)
+        XCTAssertTrue(rf.transforms.allSatisfy { $0.a.isFinite && $0.tx.isFinite && abs($0.a - 1) < 1e-6 })
+
+        // 4. Cancelar: no deja nada guardado
+        let task = Task { try await StabAnalyzer.analyze(clm, range: 0...cm2.duration, cfg: StabConfig(), key: "cancelada") { _ in } }
+        task.cancel()
+        do {
+            _ = try await task.value
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertFalse(StabStore.shared.hasTracking("cancelada"))
+
+        // 5. Cámara fija en vídeo vertical
+        let vert = dir.appendingPathComponent("vertical.mov")
+        try await Self.makeShaky(vert, frames: 40, offset: { f in (Int(4 * sin(Double(f))), Int(3 * cos(Double(f) * 1.3))) })
+        let (vm, vlm) = try await MediaLoader.load(vert)
+        var fx = StabConfig()
+        fx.result = .fixed
+        let tv = try await StabAnalyzer.analyze(vlm, range: 0...vm.duration, cfg: fx, key: "fija") { _ in }
+        let rv = StabSolver.resolve(tv, fx)
+        var Pacc = Sim.identity
+        var resid = 0.0
+        for f in 0..<tv.frames.count {
+            if f > 0 { Pacc = tv.frames[f].m.compose(Pacc) }
+            let p = rv.transforms[f].compose(Pacc).apply(Double(tv.width) / 2, Double(tv.height) / 2)
+            if f == 0 { continue }
+            let p0 = rv.transforms[0].apply(Double(tv.width) / 2, Double(tv.height) / 2)
+            resid = max(resid, hypot(p.0 - p0.0, p.1 - p0.1))
+        }
+        print(String(format: "Cámara fija: desviación máxima del fondo %.2f px de análisis", resid))
+        XCTAssertLessThan(resid, 1.5)
+    }
 }

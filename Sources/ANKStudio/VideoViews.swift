@@ -674,6 +674,9 @@ struct InspectorView: View {
             if e.kind == .colorStudio, let cfg = e.studio {
                 ColorQuickPanel(p: p, clip: c, effect: e, cfg: cfg)
             }
+            if e.kind == .stabilize, let cfg = e.stab {
+                StabPanel(p: p, clip: c, effect: e, cfg: cfg)
+            }
         }
         .padding(8)
         .background(Color.white.opacity(0.04))
@@ -1853,5 +1856,112 @@ struct ColorStudioSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSel ? Color.blue : Color.clear, lineWidth: 2))
         .contentShape(Rectangle())
         .onTapGesture { selected = n.id }
+    }
+}
+
+// MARK: - Stable Cam · panel
+
+struct StabPanel: View {
+    @ObservedObject var p: Project
+    let clip: Clip
+    let effect: Effect
+    let cfg: StabConfig
+    @State private var advanced = false
+
+    private func mutate(_ f: (inout StabConfig) -> Void) { p.modifyStab(clip.id, effect.id, f) }
+
+    private func num(_ title: String, _ v: Double, _ range: ClosedRange<Double>, _ fmt: String,
+                     _ apply: @escaping (inout StabConfig, Double) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(title).font(.caption).lineLimit(1).frame(width: 104, alignment: .leading)
+            Slider(value: Binding(get: { v }, set: { nv in mutate { apply(&$0, nv) } }), in: range,
+                   onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+            Text(String(format: fmt, v)).font(.caption.monospacedDigit()).frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    var body: some View {
+        let resolved = StabStore.shared.resolve(cfg)
+        VStack(alignment: .leading, spacing: 8) {
+            if let job = p.stabJobs[effect.id] {
+                HStack {
+                    ProgressView(value: job.progress).frame(maxWidth: .infinity)
+                    Text("\(Int(job.progress * 100)) %").font(.caption.monospacedDigit())
+                    Button("Cancelar") { p.cancelStab(effect.id) }.controlSize(.small)
+                }
+                Text(job.phase + " Puedes seguir editando.").font(.caption).foregroundStyle(.secondary)
+            } else if cfg.analysisKey == nil {
+                HStack {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                    Text("Sin analizar (o hay que analizar de nuevo tras cambiar zona, método o calidad).").font(.caption)
+                }
+                Button { p.analyzeStab(clip.id, effect.id) } label: { Label("Analizar", systemImage: "waveform.path.ecg") }
+                    .buttonStyle(.borderedProminent)
+            } else if let r = resolved {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(String(format: "Ampliación efectiva: %.0f %%  (límite %.0f %%)", r.zoom * 100, r.requested * 100))
+                        .font(.caption.bold())
+                    if let cs = r.cropScale {
+                        Text(String(format: "Recorte: se ve el %.0f %% central; el resto queda en negro.", cs * 100)).font(.caption)
+                    }
+                    if r.reducedFrames > 0 {
+                        Text("⚠︎ \(r.reducedFrames) fotogramas con corrección reducida para no pasar del límite de ampliación.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if r.lowConfidence > 0 {
+                        Text("⚠︎ \(r.lowConfidence) fotogramas con poca información fiable: ahí se conserva el movimiento original.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if r.cuts > 0 { Text("\(r.cuts) corte(s) de plano detectados: cada plano se estabiliza por separado.").font(.caption) }
+                }
+                HStack {
+                    Button("Analizar de nuevo") { mutate { $0.analysisKey = nil }; p.analyzeStab(clip.id, effect.id) }
+                        .controlSize(.small)
+                    Text("Comparar: desmarca la casilla del efecto.").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+
+            Menu("Ajuste: \(cfg.presetName)") {
+                ForEach(StabConfig.presetNames, id: \.self) { n in
+                    Button(n) { mutate { $0 = StabConfig.preset(n, keeping: $0) } }
+                }
+            }
+            .fixedSize()
+            Picker("Resultado", selection: Binding(get: { cfg.result }, set: { v in mutate { $0.result = v } })) {
+                ForEach(StabResult.allCases) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if cfg.result == .smooth {
+                num("Suavidad", cfg.smoothness, 0...100, "%.0f %%") { $0.smoothness = $1 }
+            }
+            num("Ampliación máx.", cfg.maxZoom * 100, 100...150, "%.0f %%") { $0.maxZoom = $1 / 100 }
+            Picker("Encuadre", selection: Binding(get: { cfg.framing }, set: { v in mutate { $0.framing = v } })) {
+                ForEach(StabFraming.allCases) { Text($0.name).tag($0) }
+            }
+            .font(.caption)
+            Picker("Método", selection: Binding(get: { cfg.method }, set: { v in mutate { $0.method = v } })) {
+                ForEach(StabMethod.allCases) { Text($0.name).tag($0) }
+            }
+            .font(.caption)
+            DisclosureGroup("Avanzado", isExpanded: $advanced) {
+                Toggle("Conservar escala (mantener zooms intencionados)", isOn: Binding(get: { cfg.preserveScale }, set: { v in mutate { $0.preserveScale = v } }))
+                    .toggleStyle(.checkbox)
+                Toggle("Análisis detallado (más zonas, más lento)", isOn: Binding(get: { cfg.detailed }, set: { v in mutate { $0.detailed = v } }))
+                    .toggleStyle(.checkbox)
+                Toggle("Excluir una zona (p. ej. el deportista)", isOn: Binding(get: { cfg.excludeOn }, set: { v in mutate { $0.excludeOn = v } }))
+                    .toggleStyle(.checkbox)
+                if cfg.excludeOn {
+                    num("Zona X", cfg.exX, 0...1, "%.2f") { $0.exX = $1 }
+                    num("Zona Y", cfg.exY, 0...1, "%.2f") { $0.exY = $1 }
+                    num("Ancho", cfg.exW, 0.05...1, "%.2f") { $0.exW = $1 }
+                    num("Alto", cfg.exH, 0.05...1, "%.2f") { $0.exH = $1 }
+                    Text("Las zonas dentro de este rectángulo no cuentan para calcular el movimiento de la cámara.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Text("Aún no disponibles: perspectiva, malla local, corrección de obturador y reconstrucción de bordes.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        }
     }
 }

@@ -839,6 +839,76 @@ final class Project: ObservableObject {
         message = "Capa de ajuste en V\(lane + 1): afecta a todo lo que tiene debajo. Los títulos por encima no se tocan."
     }
 
+    // MARK: Stable Cam
+
+    struct StabJob { var progress: Double; var phase: String }
+    @Published var stabJobs: [UUID: StabJob] = [:]
+    private var stabTasks: [UUID: Task<Void, Never>] = [:]
+
+    func modifyStab(_ clipID: UUID, _ effectID: UUID, _ f: (inout StabConfig) -> Void) {
+        modifyClip(clipID) { c in
+            guard let i = c.effects.firstIndex(where: { $0.id == effectID }) else { return }
+            var cfg = c.effects[i].stab ?? StabConfig()
+            let sigBefore = cfg.analysisSignature()
+            f(&cfg)
+            // Cambiar zona excluida, método o calidad invalida el análisis
+            if cfg.analysisSignature() != sigBefore { cfg.analysisKey = nil }
+            c.effects[i].stab = cfg
+        }
+    }
+
+    /// Analiza en segundo plano solo el tramo usado del clip (con un pequeño margen).
+    func analyzeStab(_ clipID: UUID, _ effectID: UUID) {
+        guard let c = clips.first(where: { $0.id == clipID }), let e = c.effects.first(where: { $0.id == effectID }),
+              let lm = loaded[c.mediaId], lm.video != nil, let m = media.first(where: { $0.id == c.mediaId }) else {
+            message = "Stable Cam funciona con clips de vídeo."
+            return
+        }
+        guard !m.isStill else {
+            message = "Una foto no necesita estabilizarse."
+            return
+        }
+        let cfg = e.stab ?? StabConfig()
+        let range = max(0, c.inPoint - 0.5)...min(m.duration, c.outPoint + 0.5)
+        let key = StabAnalyzer.key(path: m.path, range: range, cfg: cfg)
+        if StabStore.shared.hasTracking(key) {
+            modifyStab(clipID, effectID) { $0.analysisKey = key }
+            message = "Estabilización lista (análisis reutilizado)."
+            return
+        }
+        stabTasks[effectID]?.cancel()
+        stabJobs[effectID] = StabJob(progress: 0, phase: "Analizando movimiento…")
+        let started = Date()
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let tr = try await StabAnalyzer.analyze(lm, range: range, cfg: cfg, key: key) { p in
+                    Task { @MainActor in self?.stabJobs[effectID]?.progress = p }
+                }
+                StabStore.shared.put(tr)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.stabJobs[effectID] = nil
+                    self.stabTasks[effectID] = nil
+                    self.modifyStab(clipID, effectID) { $0.analysisKey = key }
+                    let secs = Date().timeIntervalSince(started)
+                    self.message = String(format: "Estabilización lista: %d fotogramas analizados en %.1f s.", tr.frames.count, secs)
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.stabJobs[effectID] = nil
+                    self.stabTasks[effectID] = nil
+                    self.message = error is CancellationError ? "Análisis cancelado (no se ha guardado nada)." : "No se pudo analizar: \(error.localizedDescription)"
+                }
+            }
+        }
+        stabTasks[effectID] = task
+    }
+
+    func cancelStab(_ effectID: UUID) {
+        stabTasks[effectID]?.cancel()
+    }
+
     func addEffect(_ kind: EffectKind) {
         let targets = selectedClips.filter { !$0.isAudioOnly }
         guard !targets.isEmpty else {
@@ -847,6 +917,11 @@ final class Project: ObservableObject {
         }
         modifySelected { if !$0.isAudioOnly { $0.effects.append(Effect(kind: kind)) } }
         message = "«\(kind.name)» añadido a \(targets.count) clip(s)."
+        if kind == .stabilize {
+            for c in clips where targets.contains(where: { $0.id == c.id }) {
+                if let e = c.effects.last(where: { $0.kind == .stabilize }) { analyzeStab(c.id, e.id) }
+            }
+        }
     }
 
     func setTransition(in isIn: Bool, _ kind: TransitionKind?, duration: Double? = nil) {

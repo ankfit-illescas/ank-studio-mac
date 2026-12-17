@@ -13,12 +13,13 @@ struct EffectParam {
 }
 
 enum EffectKind: String, Codable, CaseIterable, Identifiable {
-    case colorStudio, pulse, color, bw, vignette, grain, blur, glitch, vhs, rgbSplit, shake, kenBurns, sharpen
+    case stabilize, colorStudio, pulse, color, bw, vignette, grain, blur, glitch, vhs, rgbSplit, shake, kenBurns, sharpen
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
+        case .stabilize: return "Stable Cam (estabilizar)"
         case .colorStudio: return "Color Studio"
         case .pulse: return "Pulse FX (golpes)"
         case .color: return "Corrección de color"
@@ -37,6 +38,7 @@ enum EffectKind: String, Codable, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .stabilize: return "video.badge.checkmark"
         case .colorStudio: return "camera.filters"
         case .pulse: return "bolt.fill"
         case .color: return "paintpalette"
@@ -55,6 +57,8 @@ enum EffectKind: String, Codable, CaseIterable, Identifiable {
 
     var params: [EffectParam] {
         switch self {
+        case .stabilize:
+            return []
         case .colorStudio:
             return [EffectParam(key: "fuerza", label: "Fuerza (todo el efecto)", min: 0, max: 1, def: 1),
                     EffectParam(key: "creativo", label: "Intensidad del estilo", min: 0, max: 1.5, def: 1)]
@@ -103,12 +107,14 @@ struct Effect: Codable, Equatable, Identifiable {
     var enabled = true
     var pulse: PulseConfig?
     var studio: ColorStudioConfig?
+    var stab: StabConfig?
 
     init(kind: EffectKind) {
         self.kind = kind
         self.values = Dictionary(uniqueKeysWithValues: kind.params.map { ($0.key, $0.def) })
         if kind == .pulse { pulse = PulseConfig.preset("Golpe deportivo") }
         if kind == .colorStudio { studio = ColorStudioConfig.neutral() }
+        if kind == .stabilize { stab = StabConfig() }
     }
 
     func v(_ key: String) -> Double {
@@ -270,6 +276,8 @@ enum FX {
         let frame = Int((t * 24).rounded(.down))
         for e in effects where e.enabled {
             switch e.kind {
+            case .stabilize:
+                break   // se aplica antes que todo en el motor (ver ANKCompositor.layer)
             case .colorStudio:
                 if let base = e.studio {
                     let cfg = ColorPreview.shared.override(e.id) ?? base
