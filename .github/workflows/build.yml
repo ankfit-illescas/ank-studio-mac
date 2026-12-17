@@ -21,7 +21,7 @@ jobs:
       - name: Versión de herramientas
         run: swift --version && xcodebuild -version
       - name: Pruebas automáticas (motor de vídeo)
-        run: swift test -c release -Xswiftc -enable-testing 2>&1 | tail -120
+        run: ANK_STAB_DEBUG=1 swift test -c release -Xswiftc -enable-testing 2>&1 | tail -200
         shell: bash -o pipefail {0}
       - name: Compilar y empaquetar
         run: bash scripts/package.sh

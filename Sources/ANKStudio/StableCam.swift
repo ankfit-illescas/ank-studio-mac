@@ -244,7 +244,7 @@ enum StabAnalyzer {
 
     /// Movimiento global entre dos fotogramas (robusto: una aportación por zona, RANSAC, ida y vuelta).
     static func estimate(_ prev: Gray, _ cur: Gray, cfg: StabConfig, prevHalf: Gray, curHalf: Gray)
-        -> (m: Sim, conf: Double, valid: Int, cells: Int, meanDiff: Double) {
+        -> (m: Sim, conf: Double, valid: Int, cells: Int, meanDiff: Double, raw: Int) {
         let cols = cfg.detailed ? 12 : 8, rows = cfg.detailed ? 8 : 5
         let w = prev.w, h = prev.h
         let half = max(6, min(w, h) / 30)
@@ -281,7 +281,7 @@ enum StabAnalyzer {
         var nd = 0
         for i in stride(from: 0, to: prevHalf.p.count, by: step) { diff += Double(abs(prevHalf.p[i] - curHalf.p[i])); nd += 1 }
         diff /= Double(max(1, nd))
-        guard pts.count >= 3 else { return (.identity, 0, pts.count, cells, diff) }
+        guard pts.count >= 3 else { return (.identity, 0, pts.count, cells, diff, pts.count) }
 
         // Solo posición: mediana robusta
         func positionModel(_ p: [(Double, Double, Double, Double)]) -> (Sim, Int) {
@@ -337,7 +337,7 @@ enum StabAnalyzer {
                 let okScale = s.scale > 0.85 && s.scale < 1.18
                 let okRot = abs(s.angle) < 12 * .pi / 180
                 // Automático: solo usa similitud si mejora claramente a la posición
-                let better = cfg.method == .similarity || inl.count >= posInl + max(2, pts.count / 10)
+                let better = cfg.method == .similarity ? inl.count >= posInl : inl.count >= posInl + max(2, pts.count / 10)
                 if okScale && okRot && better {
                     model = s
                     inliers = inl.count
@@ -346,7 +346,7 @@ enum StabAnalyzer {
         }
         let frac = Double(inliers) / Double(max(1, cells))
         let conf = min(1, frac * 1.6) * (inliers >= 4 ? 1 : 0.3)
-        return (model, conf, inliers, cells, diff)
+        return (model, conf, inliers, cells, diff, pts.count)
     }
 
     static func key(path: String, range: ClosedRange<Double>, cfg: StabConfig) -> String {
@@ -411,6 +411,10 @@ enum StabAnalyzer {
                 // Corte: cambia mucho la apariencia y se pierden las correspondencias (un flash conserva las zonas)
                 let cut = e.meanDiff > 28 && Double(e.valid) < Double(max(1, e.cells)) * 0.25
                 frames.append(StabFrame(t: t, m: cut ? .identity : e.m, conf: cut ? 0 : e.conf, cut: cut, points: e.valid))
+                if ProcessInfo.processInfo.environment["ANK_STAB_DEBUG"] != nil, frames.count < 14 {
+                    print(String(format: "  f%d zonas %d/%d válidas %d inliers %d → tx %.2f ty %.2f a %.4f b %.4f dif %.1f",
+                                 frames.count - 1, e.raw, e.cells, e.raw, e.valid, e.m.tx, e.m.ty, e.m.a, e.m.b, e.meanDiff))
+                }
             } else {
                 frames.append(StabFrame(t: t, m: .identity, conf: 1, cut: true, points: 0))
             }
@@ -507,7 +511,7 @@ enum StabSolver {
                 let hw = W / 2 / z, hh = H / 2 / z
                 for (x, y) in [(cx - hw, cy - hh), (cx + hw, cy - hh), (cx + hw, cy + hh), (cx - hw, cy + hh)] {
                     let (u, v) = inv.apply(x, y)
-                    if u < 0.5 || v < 0.5 || u > W - 0.5 || v > H - 0.5 { return false }
+                    if u < -1e-6 || v < -1e-6 || u > W + 1e-6 || v > H + 1e-6 { return false }
                 }
                 return true
             }

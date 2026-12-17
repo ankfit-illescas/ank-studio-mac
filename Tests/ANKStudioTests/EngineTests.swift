@@ -981,6 +981,7 @@ final class EngineTests: XCTestCase {
             let truthX = -Double((2 * f + jitter(f).0) - (2 * (f - 1) + jitter(f - 1).0)) * k
             let truthY = -Double(jitter(f).1 - jitter(f - 1).1) * k
             let m = tr.frames[f].m
+            if f < 14 { print(String(format: "  f%d verdad tx %.2f ty %.2f", f, truthX, truthY)) }
             se += pow(m.tx - truthX, 2) + pow(m.ty - truthY, 2)
             cnt += 1
         }
