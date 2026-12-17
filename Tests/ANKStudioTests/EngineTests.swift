@@ -1285,4 +1285,149 @@ final class EngineTests: XCTestCase {
         try Data("{\"format\":\"x\"".utf8).write(to: bad)
         XCTAssertThrowsError(try ImageDoc.open(bad))
     }
+
+    // MARK: Image Studio · Fase 2
+
+    @MainActor
+    func testLayerViaCopyCutAndSelectionMove() {
+        let d = ImageDoc(name: "J", width: 100, height: 100, background: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        d.makeSelection(path: CGPath(rect: CGRect(x: 10, y: 20, width: 30, height: 40), transform: nil), mode: .replace)
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 10, y: 20, width: 30, height: 40), "contorno trazado de la máscara")
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 15, y: 25)))
+        XCTAssertFalse(d.selectionContains(CGPoint(x: 5, y: 25)))
+        // Copiar: recorte en su sitio
+        let (img, pos) = d.selectedImage(merged: false)!
+        XCTAssertEqual(img.width, 30); XCTAssertEqual(img.height, 40); XCTAssertEqual(pos, CGPoint(x: 10, y: 20))
+        // ⌘J: capa nueva con solo lo seleccionado
+        d.layerVia(cut: false)
+        XCTAssertEqual(d.layers.count, 2)
+        let top = d.layers[1]
+        XCTAssertGreaterThan(Img.read(top.pixels, IRect(x: 20, y: 30, w: 1, h: 1))[3], 250)
+        XCTAssertEqual(Img.read(top.pixels, IRect(x: 60, y: 30, w: 1, h: 1))[3], 0)
+        // ⇧⌘J: corta del fondo
+        d.activeID = d.layers[0].id
+        d.layerVia(cut: true)
+        XCTAssertEqual(d.layers.count, 3)
+        XCTAssertEqual(Img.read(d.layers[0].pixels, IRect(x: 20, y: 30, w: 1, h: 1))[3], 0, "hueco en el fondo")
+        d.undo(); d.undo()
+        XCTAssertGreaterThan(Img.read(d.layers[0].pixels, IRect(x: 20, y: 30, w: 1, h: 1))[3], 250, "deshacer recupera el fondo")
+        // Mover solo el contorno
+        let before = d.selection
+        d.selection = d.translateSelection(d.selection!, by: CGSize(width: 50, height: 5))
+        d.commitSelectionMove(from: before)
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 60, y: 25, width: 30, height: 40))
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 65, y: 30)))
+        d.undo()
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 10, y: 20, width: 30, height: 40))
+    }
+
+    @MainActor
+    func testFreeTransform() {
+        let d = ImageDoc(name: "T", width: 200, height: 200, background: nil)
+        let l = d.addLayer(name: "Cuadro")
+        l.pixels.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        l.pixels.fill(CGRect(x: 40, y: 200 - 40 - 20, width: 20, height: 20))       // documento: x 40…60, y 40…60
+        d.makeSelection(path: CGPath(rect: CGRect(x: 30, y: 30, width: 40, height: 40), transform: nil), mode: .replace)
+        XCTAssertTrue(d.beginTransform())
+        XCTAssertEqual(d.transformSession?.box, CGRect(x: 40, y: 40, width: 20, height: 20))
+        // Escala ×2 desde la esquina superior izquierda y desplaza +50 en x
+        let t = CGAffineTransform(translationX: -40, y: -40).concatenating(CGAffineTransform(scaleX: 2, y: 2))
+            .concatenating(CGAffineTransform(translationX: 90, y: 40))
+        d.updateTransform(t)
+        XCTAssertGreaterThan(px(d, 120, 70).2, 240, "vista previa en directo")
+        d.applyTransform()
+        XCTAssertNil(d.transformSession)
+        XCTAssertGreaterThan(px(d, 95, 45).2, 240); XCTAssertGreaterThan(px(d, 125, 75).2, 240)
+        XCTAssertEqual(px(d, 50, 50).3, 0, "el original se ha movido")
+        XCTAssertEqual(d.selection?.bounds.minX ?? 0, 70, accuracy: 1.5, "la selección acompaña")
+        d.undo()
+        XCTAssertGreaterThan(px(d, 50, 50).2, 240)
+        // Cancelar no cambia nada
+        XCTAssertTrue(d.beginTransform())
+        d.updateTransform(CGAffineTransform(rotationAngle: 0.7))
+        d.cancelTransform()
+        XCTAssertGreaterThan(px(d, 50, 50).2, 240)
+    }
+
+    @MainActor
+    func testWandBucketGradientCrop() {
+        let d = ImageDoc(name: "W", width: 100, height: 60, background: CGColor(gray: 1, alpha: 1))
+        let l = d.layers[0]
+        l.pixels.setFillColor(CGColor(srgbRed: 0, green: 0.8, blue: 0, alpha: 1))
+        l.pixels.fill(CGRect(x: 10, y: 60 - 10 - 20, width: 20, height: 20))       // verde 10…30
+        l.pixels.fill(CGRect(x: 60, y: 60 - 10 - 20, width: 20, height: 20))       // verde 60…80
+        d.magicWand(at: CGPoint(x: 15, y: 15), tolerance: 20, contiguous: true, allLayers: false, mode: .replace)
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 10, y: 10, width: 20, height: 20))
+        d.magicWand(at: CGPoint(x: 15, y: 15), tolerance: 20, contiguous: false, allLayers: false, mode: .replace)
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 10, y: 10, width: 70, height: 20), "no contiguo: los dos cuadros")
+        d.deselect()
+        // Bote: rellena solo el cuadro tocado
+        d.paintBucket(at: CGPoint(x: 65, y: 15), color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), tolerance: 20,
+                      contiguous: true, allLayers: false, opacity: 1)
+        XCTAssertGreaterThan(px(d, 70, 20).0, 240); XCTAssertLessThan(px(d, 70, 20).1, 20)
+        XCTAssertGreaterThan(px(d, 20, 20).1, 190, "el otro cuadro sigue verde")
+        XCTAssertEqual(px(d, 50, 50).0, 255, "el fondo no cambia")
+        // Degradado negro → blanco en una capa nueva
+        d.addLayer(name: "Grad")
+        d.gradient(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 100, y: 0), kind: .linear,
+                   c1: CGColor(gray: 0, alpha: 1), c2: CGColor(gray: 1, alpha: 1), opacity: 1)
+        XCTAssertLessThan(px(d, 2, 30).0, 15); XCTAssertGreaterThan(px(d, 97, 30).0, 240)
+        XCTAssertEqual(Double(px(d, 50, 30).0), 128, accuracy: 25)
+        // Recortar y deshacer
+        d.crop(to: CGRect(x: 10, y: 5, width: 40, height: 30))
+        XCTAssertEqual(d.width, 40); XCTAssertEqual(d.height, 30)
+        XCTAssertLessThan(abs(px(d, 0, 10).0 - Int(Double(10) / 100 * 255)), 20, "el contenido se desplaza con el recorte")
+        d.undo()
+        XCTAssertEqual(d.width, 100); XCTAssertEqual(d.height, 60)
+        XCTAssertLessThan(px(d, 2, 30).0, 15)
+        d.redo()
+        XCTAssertEqual(d.width, 40)
+    }
+
+    @MainActor
+    func testLassoPolygonSelection() {
+        let d = ImageDoc(name: "L", width: 100, height: 100, background: CGColor(gray: 1, alpha: 1))
+        let p = CGMutablePath()
+        p.addLines(between: [CGPoint(x: 10, y: 10), CGPoint(x: 90, y: 10), CGPoint(x: 10, y: 90)])
+        p.closeSubpath()
+        d.makeSelection(path: p, mode: .replace)
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 20, y: 20)))
+        XCTAssertFalse(d.selectionContains(CGPoint(x: 80, y: 80)))
+        // Restar un cuadro
+        d.makeSelection(path: CGPath(rect: CGRect(x: 10, y: 10, width: 20, height: 20), transform: nil), mode: .subtract)
+        XCTAssertFalse(d.selectionContains(CGPoint(x: 20, y: 20)))
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 40, y: 20)))
+        d.invertSelection()
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 80, y: 80)))
+    }
+
+    @MainActor
+    func testCloneAndHeal() {
+        // Fondo con rayas verticales de 4 px y una mancha negra en el centro
+        let W = 120, H = 80
+        let d = ImageDoc(name: "C", width: W, height: H, background: CGColor(gray: 0.8, alpha: 1))
+        let l = d.layers[0]
+        l.pixels.setFillColor(CGColor(gray: 0.6, alpha: 1))
+        for x in stride(from: 0, to: W, by: 8) { l.pixels.fill(CGRect(x: x, y: 0, width: 4, height: H)) }
+        l.pixels.setFillColor(CGColor(gray: 0, alpha: 1))
+        l.pixels.fillEllipse(in: CGRect(x: 55, y: H - 35 - 10, width: 10, height: 10))   // centro (60, 40)
+        XCTAssertLessThan(px(d, 60, 40).0, 20)
+        // Corrector puntual sobre la mancha
+        var b = BrushSettings(); b.size = 18
+        XCTAssertTrue(d.beginHeal(at: CGPoint(x: 60, y: 40), settings: b))
+        d.strokeTo(CGPoint(x: 60.5, y: 40))
+        d.endStroke()
+        let v = px(d, 60, 40).0
+        XCTAssertGreaterThan(v, 120, "la mancha desaparece (valor \(v))")
+        XCTAssertEqual(d.undoLabel, "Corrector puntual")
+        d.undo()
+        XCTAssertLessThan(px(d, 60, 40).0, 20)
+        // Tampón: copia el negro de la mancha 40 px a la derecha
+        d.cloneSource = CGPoint(x: 60, y: 40)
+        var cb = BrushSettings(); cb.size = 8; cb.hardness = 0.99
+        XCTAssertTrue(d.beginClone(at: CGPoint(x: 100, y: 40), settings: cb, aligned: true, allLayers: false))
+        d.endStroke()
+        XCTAssertLessThan(px(d, 100, 40).0, 40, "la mancha se ha clonado")
+        XCTAssertEqual(d.undoLabel, "Tampón de clonar")
+    }
 }

@@ -20,3 +20,17 @@
 ## Pendiente (siguiente paso exacto)
 Fase 2: lazo y lazo poligonal, varita mágica, transformación libre (⌘T), recorte (C), guías y reglas, tampón (S) y corrector puntual (J), bote de pintura y degradado (G), atajos temporales manteniendo la tecla.
 Después: Fase 3 (texto editable por capas, formas, pluma, estilos de capa, grupos, mesas de trabajo, objetos inteligentes), Fase 4 (capas de ajuste, filtros, perfiles, PSD), Fase 5 (enlace con el vídeo, acciones, IA opcional).
+
+## Fase 2 — hecha (2026-12-17)
+
+- Arreglos: ⌘C / ⌘X / ⌘V (portapapeles del sistema; pega en el mismo sitio), ⇧⌘C copiar combinado,
+  ⌘J capa vía copiar, ⇧⌘J capa vía cortar, ⌘T transformación libre (escalar, girar, mover; Intro aplica, Esc cancela),
+  mover el contorno de la selección arrastrando dentro, menú del botón derecho en el lienzo.
+- Herramientas: lazo (L), lazo poligonal (⇧L), varita mágica (W), recortar (C, proporciones y tercios),
+  tampón de clonar (S, ⌥ clic = origen, alineado), corrector puntual (J), bote de pintura (G), degradado (⇧G).
+- Teclas «con muelle»: mantener la tecla de una herramienta más de 0,35 s y soltar vuelve a la anterior.
+- Selecciones: ahora se guardan como máscara y el contorno se calcula de ella (las sumas/restas son exactas).
+- Pruebas: testLayerViaCopyCutAndSelectionMove, testFreeTransform, testWandBucketGradientCrop,
+  testLassoPolygonSelection, testCloneAndHeal.
+
+Siguiente: Fase 3.

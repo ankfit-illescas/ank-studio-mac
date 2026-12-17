@@ -182,15 +182,16 @@ struct LayerState {
     let offset: CGPoint
     let mask: CGContext?
     let maskEnabled: Bool
+    let pixels: CGContext
 
     init(_ l: ImgLayer) {
         layer = l; name = l.name; visible = l.visible; opacity = l.opacity; blend = l.blend; locked = l.locked
-        offset = l.offset; mask = l.mask; maskEnabled = l.maskEnabled
+        offset = l.offset; mask = l.mask; maskEnabled = l.maskEnabled; pixels = l.pixels
     }
 
     func restore() -> ImgLayer {
         layer.name = name; layer.visible = visible; layer.opacity = opacity; layer.blend = blend; layer.locked = locked
-        layer.offset = offset; layer.mask = mask; layer.maskEnabled = maskEnabled
+        layer.offset = offset; layer.mask = mask; layer.maskEnabled = maskEnabled; layer.pixels = pixels
         return layer
     }
 }
@@ -220,12 +221,22 @@ enum HistEntry {
     case region(layer: UUID, mask: Bool, rect: IRect, before: Data, after: Data, label: String)
     case structure(before: [LayerState], after: [LayerState], activeBefore: UUID?, activeAfter: UUID?, label: String)
     case selection(before: ImgSelection?, after: ImgSelection?, label: String)
+    case canvas(before: CanvasState, after: CanvasState, label: String)
 
     var label: String {
         switch self {
-        case .region(_, _, _, _, _, let l), .structure(_, _, _, _, let l), .selection(_, _, let l): return l
+        case .region(_, _, _, _, _, let l), .structure(_, _, _, _, let l), .selection(_, _, let l), .canvas(_, _, let l): return l
         }
     }
+}
+
+/// Estado completo para cambios de tamaño del documento (recortar).
+struct CanvasState {
+    let width: Int
+    let height: Int
+    let layers: [LayerState]
+    let active: UUID?
+    let selection: ImgSelection?
 }
 
 struct BrushSettings {
@@ -240,8 +251,8 @@ struct BrushSettings {
 final class ImageDoc: ObservableObject, Identifiable {
     let id = UUID()
     @Published var name: String
-    let width: Int
-    let height: Int
+    @Published private(set) var width: Int
+    @Published private(set) var height: Int
     var dpi: Double = 72
     @Published var layers: [ImgLayer] = []          // de abajo a arriba
     @Published var activeID: UUID?
@@ -270,6 +281,12 @@ final class ImageDoc: ObservableObject, Identifiable {
 
     var active: ImgLayer? { layers.first { $0.id == activeID } }
 
+    /// Solo para recortar (el historial guarda el tamaño anterior).
+    func setSize(_ w: Int, _ h: Int) {
+        width = w
+        height = h
+    }
+
     func touch() {
         revision += 1
         dirty = true
@@ -297,6 +314,13 @@ final class ImageDoc: ObservableObject, Identifiable {
             activeID = forward ? aa : ab
         case .selection(let b, let a, _):
             selection = forward ? a : b
+        case .canvas(let b, let a, _):
+            let st = forward ? a : b
+            width = st.width
+            height = st.height
+            layers = st.layers.map { $0.restore() }
+            activeID = st.active
+            selection = st.selection
         }
     }
 
@@ -305,6 +329,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         var d: [UUID: ImgLayer] = [:]
         for e in undoStack + redoStack {
             if case .structure(let b, let a, _, _, _) = e { for s in b + a { d[s.layer.id] = s.layer } }
+            if case .canvas(let b, let a, _) = e { for s in b.layers + a.layers { d[s.layer.id] = s.layer } }
         }
         return d
     }
@@ -333,11 +358,12 @@ final class ImageDoc: ObservableObject, Identifiable {
     // MARK: Capas
 
     @discardableResult
-    func addLayer(name: String? = nil, image: CGImage? = nil, above: Bool = true) -> ImgLayer {
+    func addLayer(name: String? = nil, image: CGImage? = nil, above: Bool = true, at pos: CGPoint? = nil) -> ImgLayer {
         let l = ImgLayer(name: name ?? "Capa \(layers.count)", width: width, height: height)
         if let image {
-            // Centrada, a su tamaño
-            let x = (width - image.width) / 2, y = (height - image.height) / 2
+            // En su posición o centrada, a su tamaño
+            let x = pos.map { Int($0.x) } ?? (width - image.width) / 2
+            let y = pos.map { Int($0.y) } ?? (height - image.height) / 2
             l.pixels.draw(image, in: CGRect(x: x, y: height - y - image.height, width: image.width, height: image.height))
         }
         structureChange(image == nil ? "Nueva capa" : "Colocar imagen") {
@@ -428,6 +454,14 @@ final class ImageDoc: ObservableObject, Identifiable {
 
     /// Imagen de una capa con el trazo en curso encima (para verlo mientras se pinta).
     private func layerImage(_ l: ImgLayer) -> CGImage? {
+        if let ts = transformSession, ts.layerID == l.id {
+            let tmp = Img.rgba(width, height)
+            let full = CGRect(x: 0, y: 0, width: width, height: height)
+            tmp.draw(ts.base, in: full)
+            tmp.concatenate(cgTransform(ts.t))
+            tmp.draw(ts.floating, in: full)
+            return tmp.makeImage()
+        }
         if let s = stroke, s.layer === l, !s.onMask, let si = s.buffer.makeImage(), let base = l.pixels.makeImage() {
             let tmp = Img.rgba(width, height)
             let full = CGRect(x: 0, y: 0, width: width, height: height)
@@ -491,7 +525,6 @@ final class ImageDoc: ObservableObject, Identifiable {
     // MARK: Selección
 
     func makeSelection(path: CGPath, mode: SelMode, feather: Double = 0) {
-        let before = selection
         let m = Img.grayCtx(width, height, fill: 0)
         // El trazado está en coordenadas de documento (y hacia abajo); se pasa a Core Graphics
         var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(height))
@@ -499,45 +532,43 @@ final class ImageDoc: ObservableObject, Identifiable {
         m.setFillColor(gray: 1, alpha: 1)
         m.addPath(cgPath)
         m.fillPath()
+        setSelection(mask: m, mode: mode, feather: feather, label: "Selección")
+    }
+
+    /// Combina una máscara nueva con la selección actual y recalcula el contorno (al 50 %).
+    func setSelection(mask m: CGContext, mode: SelMode, feather: Double = 0, label: String) {
+        let before = selection
+        let full = CGRect(x: 0, y: 0, width: width, height: height)
         if feather > 0.3, let img = m.makeImage() {
-            let ci = CIImage(cgImage: img).clampedToExtent().applyingGaussianBlur(sigma: feather / 2)
-                .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
-            if let out = ANKCompositor.ciContext.createCGImage(ci, from: CGRect(x: 0, y: 0, width: width, height: height),
-                                                               format: .L8, colorSpace: Img.gray) {
-                m.clear(CGRect(x: 0, y: 0, width: width, height: height))
-                m.draw(out, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let ci = CIImage(cgImage: img).clampedToExtent().applyingGaussianBlur(sigma: feather / 2).cropped(to: full)
+            if let out = ANKCompositor.ciContext.createCGImage(ci, from: full, format: .L8, colorSpace: Img.gray) {
+                m.clear(full)
+                m.draw(out, in: full)
             }
         }
-        var outline: CGPath = path
+        var result = m
         if let cur = selection, mode != .replace, let curImg = cur.mask.makeImage(), let newImg = m.makeImage() {
             let r = Img.grayCtx(width, height, fill: 0)
-            let full = CGRect(x: 0, y: 0, width: width, height: height)
+            r.draw(curImg, in: full)
             switch mode {
             case .add:
-                r.draw(curImg, in: full)
                 r.setBlendMode(.lighten)
                 r.draw(newImg, in: full)
-                outline = cur.outline.union(path)
             case .subtract:
-                r.draw(curImg, in: full)
-                r.setBlendMode(.normal)
                 r.clip(to: full, mask: newImg)
                 r.setFillColor(gray: 0, alpha: 1)
                 r.fill(full)
-                outline = cur.outline.subtracting(path)
             case .intersect:
-                r.draw(curImg, in: full)
                 r.setBlendMode(.darken)
                 r.draw(newImg, in: full)
-                outline = cur.outline.intersection(path)
             case .replace:
                 break
             }
-            selection = ImgSelection(mask: r, outline: outline)
-        } else {
-            selection = ImgSelection(mask: m, outline: path)
+            result = r
         }
-        push(.selection(before: before, after: selection, label: "Selección"))
+        let outline = Img.traceOutline(result)
+        selection = outline.isEmpty ? nil : ImgSelection(mask: result, outline: outline)
+        push(.selection(before: before, after: selection, label: label))
     }
 
     func selectAll() {
@@ -555,13 +586,12 @@ final class ImageDoc: ObservableObject, Identifiable {
         let before = selection
         let full = CGRect(x: 0, y: 0, width: width, height: height)
         let m = Img.grayCtx(width, height, fill: 1)
-        var outline = CGPath(rect: full, transform: nil)
         if let cur = selection, let ci = cur.mask.makeImage() {
             m.setBlendMode(.difference)
             m.draw(ci, in: full)
-            outline = outline.subtracting(cur.outline)
         }
-        selection = ImgSelection(mask: m, outline: outline)
+        let outline = Img.traceOutline(m)
+        selection = outline.isEmpty ? nil : ImgSelection(mask: m, outline: outline)
         push(.selection(before: before, after: selection, label: "Invertir selección"))
     }
 
@@ -590,10 +620,16 @@ final class ImageDoc: ObservableObject, Identifiable {
 
     // MARK: Pincel (impresiones interpoladas por distancia)
 
+    enum StrokeKind { case paint, erase, clone, heal }
+
     final class Stroke {
         let layer: ImgLayer
         let onMask: Bool
         let erase: Bool
+        var kind: StrokeKind = .paint
+        var sample: CGImage?          // tampón: imagen de origen (documento)
+        var sampleOffset = CGPoint.zero
+        var dabMask: CGImage?
         let settings: BrushSettings
         let color: CGColor
         let buffer: CGContext
@@ -606,13 +642,20 @@ final class ImageDoc: ObservableObject, Identifiable {
         }
     }
 
-    private(set) var stroke: Stroke?
+    var stroke: Stroke?
+    // Transformación libre en curso (⌘T)
+    var transformSession: TransformSession?
+    // Tampón de clonar
+    @Published var cloneSource: CGPoint?
+    var cloneOffset: CGPoint?
+    var lastCloneLayer: UUID?
 
     /// Empieza un trazo en `p` (documento). Devuelve false si la capa está bloqueada.
     @discardableResult
-    func beginStroke(at p: CGPoint, color: CGColor, settings: BrushSettings, erase: Bool) -> Bool {
+    func beginStroke(at p: CGPoint, color: CGColor, settings: BrushSettings, erase: Bool,
+                     kind: StrokeKind = .paint, sample: CGImage? = nil, sampleOffset: CGPoint = .zero) -> Bool {
         guard let l = active, !l.locked, l.visible else { return false }
-        let onMask = editingMask && l.mask != nil
+        let onMask = editingMask && l.mask != nil && kind == .paint
         // En la máscara: pincel = color en gris; borrador = negro (oculta)
         var c = color
         if onMask {
@@ -625,6 +668,9 @@ final class ImageDoc: ObservableObject, Identifiable {
             buf.clip(to: CGRect(x: 0, y: 0, width: width, height: height).offsetBy(dx: -l.offset.x, dy: l.offset.y), mask: sel)
         }
         let s = Stroke(layer: l, onMask: onMask, erase: erase && !onMask, settings: settings, color: c, buffer: buf, start: p)
+        s.kind = erase ? .erase : kind
+        s.sample = sample
+        s.sampleOffset = sampleOffset
         stroke = s
         dab(s, at: p)
         revision += 1
@@ -652,6 +698,19 @@ final class ImageDoc: ObservableObject, Identifiable {
         let local = CGPoint(x: p.x - s.layer.offset.x, y: p.y - s.layer.offset.y)
         let r = max(0.5, s.settings.size / 2)
         let center = CGPoint(x: local.x, y: CGFloat(height) - local.y)
+        if s.kind == .clone, let sample = s.sample {
+            // Tampón: copia la muestra desplazada dentro de la huella del pincel
+            if s.dabMask == nil { s.dabMask = Img.dabMask(radius: r, hardness: s.settings.hardness) }
+            let dr = CGRect(x: center.x - CGFloat(r), y: center.y - CGFloat(r), width: CGFloat(2 * r), height: CGFloat(2 * r))
+            s.buffer.saveGState()
+            if let dm = s.dabMask { s.buffer.clip(to: dr, mask: dm) }
+            s.buffer.setAlpha(CGFloat(max(0.01, min(1, s.settings.flow))))
+            let full = CGRect(x: 0, y: 0, width: width, height: height)
+            s.buffer.draw(sample, in: full.offsetBy(dx: -(s.layer.offset.x + s.sampleOffset.x), dy: s.layer.offset.y + s.sampleOffset.y))
+            s.buffer.restoreGState()
+            s.dirty = s.dirty.union(IRect(x: Int(local.x - r) - 2, y: Int(local.y - r) - 2, w: Int(2 * r) + 5, h: Int(2 * r) + 5))
+            return
+        }
         let flow = CGFloat(max(0.01, min(1, s.settings.flow)))
         let comps = s.color.converted(to: Img.srgb, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
         let solid = CGColor(srgbRed: comps[0], green: comps[1], blue: comps[2], alpha: flow)
@@ -667,6 +726,7 @@ final class ImageDoc: ObservableObject, Identifiable {
     /// Termina el trazo: se aplica a la capa (o a la máscara) y crea un único paso de deshacer.
     func endStroke() {
         guard let s = stroke else { return }
+        if s.kind == .heal { endHeal(s); return }
         stroke = nil
         let target = s.onMask ? s.layer.mask! : s.layer.pixels
         let r = s.dirty.clamped(width, height)
@@ -679,7 +739,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         target.draw(si, in: full)
         target.restoreGState()
         push(.region(layer: s.layer.id, mask: s.onMask, rect: r, before: before, after: Img.read(target, r),
-                     label: s.erase ? "Borrador" : (s.onMask ? "Pintar máscara" : "Pincel")))
+                     label: s.kind == .clone ? "Tampón de clonar" : (s.erase ? "Borrador" : (s.onMask ? "Pintar máscara" : "Pincel"))))
     }
 
     // MARK: Edición continua de propiedades (un solo paso de deshacer)
