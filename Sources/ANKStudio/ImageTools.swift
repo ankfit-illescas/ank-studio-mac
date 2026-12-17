@@ -324,8 +324,9 @@ extension ImageDoc {
         l.pixels.draw(ts.floating, in: fullRect)
         l.pixels.restoreGState()
         transformSession = nil
-        push(.region(layer: l.id, mask: false, rect: r, before: before, after: Img.read(l.pixels, r), label: "Transformación libre"))
-        // La selección acompaña a los píxeles transformados
+        var entries: [HistEntry] = [.region(layer: l.id, mask: false, rect: r, before: before, after: Img.read(l.pixels, r), label: "")]
+        defer { push(.group(entries, label: "Transformación libre")) }
+        // La selección acompaña a los píxeles transformados (y se deshace con ellos)
         if let sel = ts.selectionBefore, let mi = sel.mask.makeImage() {
             let m = Img.grayCtx(width, height, fill: 0)
             let off = CGAffineTransform(translationX: -l.offset.x, y: -l.offset.y)
@@ -334,6 +335,7 @@ extension ImageDoc {
             m.draw(mi, in: fullRect)
             let outline = Img.traceOutline(m)
             selection = outline.isEmpty ? nil : ImgSelection(mask: m, outline: outline)
+            entries.append(.selection(before: sel, after: selection, label: ""))
         }
         objectWillChange.send()
     }

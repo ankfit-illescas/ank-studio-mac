@@ -222,10 +222,11 @@ enum HistEntry {
     case structure(before: [LayerState], after: [LayerState], activeBefore: UUID?, activeAfter: UUID?, label: String)
     case selection(before: ImgSelection?, after: ImgSelection?, label: String)
     case canvas(before: CanvasState, after: CanvasState, label: String)
+    indirect case group([HistEntry], label: String)
 
     var label: String {
         switch self {
-        case .region(_, _, _, _, _, let l), .structure(_, _, _, _, let l), .selection(_, _, let l), .canvas(_, _, let l): return l
+        case .region(_, _, _, _, _, let l), .structure(_, _, _, _, let l), .selection(_, _, let l), .canvas(_, _, let l), .group(_, let l): return l
         }
     }
 }
@@ -314,6 +315,8 @@ final class ImageDoc: ObservableObject, Identifiable {
             activeID = forward ? aa : ab
         case .selection(let b, let a, _):
             selection = forward ? a : b
+        case .group(let es, _):
+            for x in (forward ? es : es.reversed()) { apply(x, forward: forward) }
         case .canvas(let b, let a, _):
             let st = forward ? a : b
             width = st.width

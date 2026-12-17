@@ -1342,6 +1342,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(d.selection?.bounds.minX ?? 0, 70, accuracy: 1.5, "la selección acompaña")
         d.undo()
         XCTAssertGreaterThan(px(d, 50, 50).2, 240)
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 30, y: 30, width: 40, height: 40), "deshacer devuelve también la selección")
         // Cancelar no cambia nada
         XCTAssertTrue(d.beginTransform())
         d.updateTransform(CGAffineTransform(rotationAngle: 0.7))
