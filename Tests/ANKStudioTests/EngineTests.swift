@@ -658,6 +658,13 @@ final class EngineTests: XCTestCase {
         t.title = spec
         // Solo un título, sin vídeo debajo
         let b = CompositionBuilder.build(clips: [t], loaded: [:], settings: st)
+        if let bt = BlankStore.shared.track {
+            print("relleno: \(bt.1.start.seconds) + \(bt.1.duration.seconds) s")
+            let probe = AVMutableComposition()
+            let pt = probe.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
+            do { try pt.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: 5, preferredTimescale: 600)), of: bt.0, at: .zero) } catch { print("error insertando relleno: \(error)") }
+            print("pistas: \(b.composition.tracks.count) duración prueba \(probe.duration.seconds)")
+        }
         XCTAssertEqual(b.composition.duration.seconds, 5, accuracy: 0.05)
         let before = Self.brightness(try await Self.frame(b, at: 0.5))
         let start = Self.brightness(try await Self.frame(b, at: 1.02))
