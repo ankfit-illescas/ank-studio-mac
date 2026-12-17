@@ -33,8 +33,12 @@ struct Clip: Identifiable, Codable, Equatable {
     var nestName: String?
     /// Fotogramas clave por parámetro («m.scale», «fx.<id>.<param>»…). Tiempo anclado al material.
     var keyframes: [String: [Keyframe]] = [:]
+    /// Si no es nil, es un título (Títulos FX).
+    var title: TitleSpec?
 
     static let nestMediaID = UUID(uuidString: "00000000-0000-0000-0000-00000000A11D")!
+    static let titleMediaID = UUID(uuidString: "00000000-0000-0000-0000-0000000071E7")!
+    var isTitle: Bool { title != nil }
     var isNest: Bool { children != nil }
     var nestDuration: Double { children?.map(\.end).max() ?? 0 }
 
@@ -55,7 +59,7 @@ struct Clip: Identifiable, Codable, Equatable {
 
 extension Clip {
     enum CodingKeys: String, CodingKey {
-        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName, keyframes
+        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName, keyframes, title
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -78,6 +82,7 @@ extension Clip {
         children = try c.decodeIfPresent([Clip].self, forKey: .children)
         nestName = try c.decodeIfPresent(String.self, forKey: .nestName)
         keyframes = try c.decodeIfPresent([String: [Keyframe]].self, forKey: .keyframes) ?? [:]
+        title = try c.decodeIfPresent(TitleSpec.self, forKey: .title)
     }
 
     // MARK: Fotogramas clave
@@ -164,6 +169,7 @@ extension Clip {
         c.effects = []
         c.motion = Motion()
         c.keyframes = [:]
+        if c.title != nil { c.title = TitleSpec() }
         return c
     }
 }

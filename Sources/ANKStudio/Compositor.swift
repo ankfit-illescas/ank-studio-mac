@@ -38,6 +38,10 @@ struct TransSpec: @unchecked Sendable {
     let handles: Bool
 }
 
+struct TitleItem: @unchecked Sendable {
+    let clip: Clip
+}
+
 struct GroupSpec: @unchecked Sendable {
     let clip: Clip
     let items: [RenderItem]
@@ -47,6 +51,7 @@ enum RenderItem: @unchecked Sendable {
     case clip(LayerSrc)
     case transition(TransSpec)
     case group(GroupSpec)
+    case title(TitleItem)
 
     func collectTracks(_ ids: inout Set<CMPersistentTrackID>) {
         switch self {
@@ -56,6 +61,8 @@ enum RenderItem: @unchecked Sendable {
             if let b = s.b { ids.insert(b.trackID) }
         case .group(let g):
             for it in g.items { it.collectTracks(&ids) }
+        case .title:
+            break
         }
     }
 }
@@ -148,6 +155,15 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 var img = renderItems(g.items, req, t, rect, over: CIImage(color: .clear).cropped(to: rect))
                 if !live.effects.isEmpty {
                     img = FX.apply(live.effects, to: img, ext: rect, t: t - g.clip.start, length: g.clip.length, kfStart: live.kfStart)
+                }
+                img = FX.motion(live.motion, img, rect).cropped(to: rect)
+                canvas = img.composited(over: canvas)
+            case .title(let ti):
+                let live = (RenderStore.shared.clip(ti.clip.id) ?? ti.clip).animated(at: t)
+                guard let spec = live.title else { continue }
+                var img = TitleRenderer.image(spec, size: rect.size, t: t - ti.clip.start, length: ti.clip.length)
+                if !live.effects.isEmpty {
+                    img = FX.apply(live.effects, to: img, ext: rect, t: t - ti.clip.start, length: ti.clip.length, kfStart: live.kfStart)
                 }
                 img = FX.motion(live.motion, img, rect).cropped(to: rect)
                 canvas = img.composited(over: canvas)

@@ -31,10 +31,12 @@ enum CompositionBuilder {
         var places: [Int: [LayerSrc]] = [:]
         var regions: [TransRegion] = []
         var nests: [Int: [NestPlace]] = [:]
+        var titles: [Int: [Clip]] = [:]
 
         func collectCuts(_ s: inout Set<Double>) {
             for ps in places.values { for p in ps { s.insert(p.clip.start); s.insert(p.clip.end) } }
             for r in regions { s.insert(r.start); s.insert(r.end) }
+            for ts in titles.values { for c in ts { s.insert(c.start); s.insert(c.end) } }
             for ns in nests.values {
                 for n in ns {
                     s.insert(n.clip.start); s.insert(n.clip.end)
@@ -45,6 +47,7 @@ enum CompositionBuilder {
 
         var isEmpty: Bool {
             !places.values.contains { !$0.isEmpty } && !nests.values.contains { !$0.isEmpty }
+                && !titles.values.contains { !$0.isEmpty }
         }
 
         func items(at m: Double) -> [RenderItem] {
@@ -56,6 +59,8 @@ enum CompositionBuilder {
                     items.append(.clip(p))
                 } else if let n = nests[lane]?.first(where: { $0.clip.start <= m && m <= $0.clip.end }) {
                     items.append(.group(GroupSpec(clip: n.clip, items: n.inner.items(at: m))))
+                } else if let tc = titles[lane]?.first(where: { $0.start <= m && m <= $0.end }) {
+                    items.append(.title(TitleItem(clip: tc)))
                 }
             }
             return items
@@ -87,6 +92,20 @@ enum CompositionBuilder {
 
         // ---- Vídeo
         let set = buildVideo(clips, comp: comp, loaded: loaded, W: W, H: H, fps: fps, hiddenV: hiddenV)
+
+        // Relleno invisible: la composición dura hasta el final del último clip (títulos incluidos)
+        let wanted = clips.map(\.end).max() ?? 0
+        if !set.isEmpty, comp.duration.seconds < wanted - 1e-3, let blank = BlankStore.shared.track,
+           let filler = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let (ft, fr) = blank
+            var cur = 0.0
+            let chunk = max(1, fr.duration.seconds - 1)
+            while cur < wanted - 1e-6 {
+                let d = min(chunk, wanted - cur)
+                try? filler.insertTimeRange(CMTimeRange(start: fr.start, duration: cm(d)), of: ft, at: cm(cur))
+                cur += d
+            }
+        }
 
         let mix = audioMix(at, aps)
         let total = comp.duration
@@ -151,7 +170,10 @@ enum CompositionBuilder {
                 }
             }
 
-            let lc = clips.filter { $0.videoLane == lane && !$0.isNest && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
+            let ts = clips.filter { $0.videoLane == lane && $0.isTitle && $0.length > 0.001 }
+            if !ts.isEmpty { set.titles[lane] = ts }
+
+            let lc = clips.filter { $0.videoLane == lane && !$0.isNest && !$0.isTitle && loaded[$0.mediaId]?.video != nil && $0.length > 0.001 }
                 .sorted { $0.start < $1.start }
             guard !lc.isEmpty else { continue }
             var subs: [AVMutableCompositionTrack] = []

@@ -634,4 +634,100 @@ final class EngineTests: XCTestCase {
             XCTAssertLessThan(px.1, 110)
         }
     }
+
+    // MARK: Títulos FX
+
+    static func brightness(_ img: CGImage) -> Double {
+        let w = 64, h = 36
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let d = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        var sum = 0
+        for i in 0..<(w * h) { sum += Int(d[i * 4]) + Int(d[i * 4 + 1]) + Int(d[i * 4 + 2]) }
+        return Double(sum) / Double(w * h * 3)
+    }
+
+    func testTitles() async throws {
+        await BlankStore.shared.prepare()
+        XCTAssertNotNil(BlankStore.shared.track)
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        var t = Clip(mediaId: Clip.titleMediaID, track: 1, isAudioOnly: false, start: 1, inPoint: 0, outPoint: 4, linkedAudio: false)
+        var spec = TitleSpec.preset("Franja lateral")
+        spec.bandColor = RGBA(0.9, 0.1, 0.05, 1)
+        t.title = spec
+        // Solo un título, sin vídeo debajo
+        let b = CompositionBuilder.build(clips: [t], loaded: [:], settings: st)
+        XCTAssertEqual(b.composition.duration.seconds, 5, accuracy: 0.05)
+        let before = Self.brightness(try await Self.frame(b, at: 0.5))
+        let start = Self.brightness(try await Self.frame(b, at: 1.02))
+        let mid = Self.brightness(try await Self.frame(b, at: 3))
+        print("título: antes \(before) inicio \(start) mitad \(mid)")
+        XCTAssertLessThan(before, 1)
+        XCTAssertGreaterThan(mid, 4)
+        XCTAssertLessThan(start, mid)
+
+        // Todas las plantillas y todas las animaciones se dibujan
+        for name in TitleSpec.presetNames {
+            var c = t
+            c.title = TitleSpec.preset(name)
+            let bb = CompositionBuilder.build(clips: [c], loaded: [:], settings: st)
+            let img = try await Self.frame(bb, at: 3)
+            XCTAssertGreaterThan(Self.brightness(img), 0.3, name)
+        }
+        for anim in TitleAnim.allCases {
+            var c = t
+            c.title?.animIn = anim
+            c.title?.animOut = anim == .typewriter ? .fade : anim
+            let bb = CompositionBuilder.build(clips: [c], loaded: [:], settings: st)
+            for tt in [1.1, 1.3, 3.0, 4.8] { _ = try await Self.frame(bb, at: tt) }
+        }
+
+        // Título sobre vídeo: el vídeo sigue viéndose
+        let (m, lm) = try await loadColor("azul", top: (20, 20, 230))
+        let v = Clip(mediaId: m.id, track: 0, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 3, linkedAudio: false)
+        let bv = CompositionBuilder.build(clips: [v, t], loaded: [m.id: lm], settings: st)
+        XCTAssertEqual(bv.composition.duration.seconds, 5, accuracy: 0.05)
+        let corner = Self.sample(try await Self.frame(bv, at: 2), 0.95, 0.05)
+        XCTAssertGreaterThan(corner.2, 180)
+
+        // Exportación 1080p con título y efecto encima
+        var tfx = t
+        tfx.effects = [Effect(kind: .glitch)]
+        let be = CompositionBuilder.build(clips: [v, tfx], loaded: [m.id: lm], settings: SeqSettings(width: 1920, height: 1080, fps: 30))
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("titulo-\(UUID().uuidString).mp4")
+        let s = try XCTUnwrap(AVAssetExportSession(asset: be.composition, presetName: AVAssetExportPresetHighestQuality))
+        s.outputURL = out
+        s.outputFileType = .mp4
+        s.videoComposition = be.videoComposition
+        await s.export()
+        XCTAssertEqual(s.status, .completed, "\(String(describing: s.error))")
+
+        // Proyectos con títulos de versiones anteriores (campos que faltan) se abren
+        let partial = #"{"text":"HOLA","size":90}"#
+        let dec = try JSONDecoder().decode(TitleSpec.self, from: Data(partial.utf8))
+        XCTAssertEqual(dec.text, "HOLA")
+        XCTAssertEqual(dec.size, 90)
+        XCTAssertEqual(dec.font, TitleSpec().font)
+        let round = try JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(t))
+        XCTAssertEqual(round, t)
+    }
+
+    func testFontFolder() throws {
+        let candidates = ["/System/Library/Fonts/Supplemental/Impact.ttf", "/System/Library/Fonts/Supplemental/Arial Black.ttf",
+                          "/System/Library/Fonts/Supplemental/Courier New.ttf"]
+        guard let src = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            throw XCTSkip("No hay tipografías de ejemplo en este Mac")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fonts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: src, toPath: dir.appendingPathComponent("prueba.ttf").path)
+        let names = FontLibrary.registerAll(in: dir)
+        print("tipografías registradas: \(names)")
+        XCTAssertFalse(names.isEmpty)
+        var spec = TitleSpec()
+        spec.font = names[0]
+        let L = TitleRenderer.layers(spec, CGSize(width: 1920, height: 1080))
+        XCTAssertNotNil(L.text)
+    }
 }

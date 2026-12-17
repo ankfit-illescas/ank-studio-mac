@@ -24,6 +24,7 @@ final class TimelineNSView: NSView {
     private var ghost: (start: Double, length: Double, lane: Int, audio: Bool)?
 
     private let videoColor = NSColor(calibratedRed: 0.32, green: 0.37, blue: 0.78, alpha: 1)
+    private let titleColor = NSColor(calibratedRed: 0.62, green: 0.2, blue: 0.55, alpha: 1)
     private let nestColor = NSColor(calibratedRed: 0.16, green: 0.56, blue: 0.52, alpha: 1)
     private let audioColor = NSColor(calibratedRed: 0.20, green: 0.55, blue: 0.38, alpha: 1)
     private let selColor = NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.15, alpha: 1)
@@ -191,7 +192,8 @@ final class TimelineNSView: NSView {
         let names = Dictionary(uniqueKeysWithValues: project.media.map { ($0.id, $0.name) })
         for c in project.clips {
             let sel = project.selection.contains(c.id)
-            let label = (c.isNest ? "⧉ " + (c.nestName ?? "Anidado") : (names[c.mediaId] ?? "")) + (abs(c.speed - 1) > 1e-3 ? "  ·  \(Int((c.speed * 100).rounded())) %" : "")
+            let label = c.isTitle ? "T  " + (c.title?.text.replacingOccurrences(of: "\n", with: " ") ?? "")
+                : (c.isNest ? "⧉ " + (c.nestName ?? "Anidado") : (names[c.mediaId] ?? "")) + (abs(c.speed - 1) > 1e-3 ? "  ·  \(Int((c.speed * 100).rounded())) %" : "")
             if let r = videoRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawVideoClip(c, r, sel, label) }
             if let r = audioRect(c), r.maxX >= Self.header, r.minX <= bounds.width { drawAudioClip(c, r, sel, c.isAudioOnly ? label : "") }
         }
@@ -239,7 +241,7 @@ final class TimelineNSView: NSView {
 
     private func drawVideoClip(_ c: Clip, _ r: NSRect, _ sel: Bool, _ name: String) {
         let path = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
-        (c.isNest ? nestColor : videoColor).setFill()
+        (c.isTitle ? titleColor : c.isNest ? nestColor : videoColor).setFill()
         path.fill()
         NSGraphicsContext.saveGraphicsState()
         path.addClip()
@@ -563,7 +565,7 @@ final class TimelineNSView: NSView {
 
     private func doTrim(_ p: NSPoint) {
         guard let g = grabbed, let idx = origClips.firstIndex(where: { $0.id == g.id }) else { return }
-        let mediaDur = g.isNest ? g.nestDuration : (project.media.first(where: { $0.id == g.mediaId })?.duration ?? g.outPoint)
+        let mediaDur = g.isTitle ? 3600 : g.isNest ? g.nestDuration : (project.media.first(where: { $0.id == g.mediaId })?.duration ?? g.outPoint)
         changed = true
         let o = origClips[idx]
         let minLen = 1.0 / Double(project.settings.fps)

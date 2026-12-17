@@ -88,6 +88,65 @@ final class Project: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &bag)
+        customFonts = FontLibrary.registerAll()
+        Task {
+            await BlankStore.shared.prepare()
+            self.scheduleRebuild()
+        }
+    }
+
+    // MARK: Títulos FX
+
+    @Published var customFonts: [String] = []
+
+    func addTitle(_ preset: String) {
+        let t = transport.time
+        let busy = clips.filter { !$0.isAudioOnly && $0.start <= t + 0.01 && $0.end > t }.map(\.track)
+        let lane = min(Project.vCount - 1, (busy.max() ?? -1) + 1)
+        var c = Clip(mediaId: Clip.titleMediaID, track: lane, isAudioOnly: false, start: t, inPoint: 0, outPoint: 5, linkedAudio: false)
+        c.title = TitleSpec.preset(preset)
+        edit { cs in
+            cs.append(c)
+            ClipOps.resolveOverlaps(&cs, priority: [c.id])
+        }
+        selection = [c.id]
+        message = "Título «\(preset)» añadido en V\(lane + 1). Edítalo en la pestaña Clip."
+    }
+
+    func modifyTitle(_ id: UUID, _ f: (inout TitleSpec) -> Void) {
+        modifyClip(id) { c in
+            guard var s = c.title else { return }
+            f(&s)
+            c.title = s
+        }
+    }
+
+    func importFontsDialog() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = false
+        p.allowedContentTypes = [.font, .zip]
+        p.message = "Elige las tipografías (.ttf, .otf) o el .zip que has descargado de dafont"
+        guard p.runModal() == .OK else { return }
+        let n = FontLibrary.importFonts(p.urls)
+        customFonts = FontLibrary.registerAll()
+        message = n > 0 ? "\(n) tipografía(s) añadidas." : "No se encontraron tipografías en esos archivos."
+    }
+
+    func importFonts(_ urls: [URL]) {
+        let n = FontLibrary.importFonts(urls)
+        customFonts = FontLibrary.registerAll()
+        message = n > 0 ? "\(n) tipografía(s) añadidas." : "No se encontraron tipografías en esos archivos."
+    }
+
+    func openFontsFolder() {
+        NSWorkspace.shared.open(FontLibrary.folder)
+    }
+
+    func reloadFonts() {
+        customFonts = FontLibrary.registerAll()
+        message = "\(customFonts.count) tipografía(s) propias cargadas."
+        refreshFrame()
     }
 
     var duration: Double { clips.map(\.end).max() ?? 0 }
@@ -610,7 +669,7 @@ final class Project: ObservableObject {
 
     func setSpeed(_ v: Double) {
         let sp = max(0.1, min(10, v))
-        modifySelected { if !$0.isNest { $0.speed = sp } }
+        modifySelected { if !$0.isNest && !$0.isTitle { $0.speed = sp } }
     }
 
     // MARK: Anidar

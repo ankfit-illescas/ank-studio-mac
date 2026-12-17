@@ -400,6 +400,7 @@ struct LeftPanel: View {
             Picker("", selection: $tab) {
                 Text("Proyecto").tag(0)
                 Text("Efectos").tag(2)
+                Text("Títulos").tag(3)
                 Text("Clip").tag(1)
             }
             .pickerStyle(.segmented)
@@ -409,6 +410,7 @@ struct LeftPanel: View {
             switch tab {
             case 0: BinView(p: p)
             case 2: EffectsPalette(p: p, openClip: { tab = 1 })
+            case 3: TitlesPalette(p: p, openClip: { tab = 1 })
             default: InspectorView(p: p, t: p.transport)
             }
         }
@@ -468,6 +470,10 @@ struct InspectorView: View {
                             fadeRow("Entrada suave", value: c.fadeIn) { v in p.modifySelected { $0.fadeIn = v } }
                             fadeRow("Salida suave", value: c.fadeOut) { v in p.modifySelected { $0.fadeOut = v } }
                         }
+                    }
+
+                    if c.isTitle, sel.count == 1 {
+                        TitleInspector(p: p, clip: c)
                     }
 
                     if !c.isAudioOnly {
@@ -1090,6 +1096,291 @@ struct PulseBand: View {
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
                 onSeek(lo + span * Double(max(0, min(1, v.location.x / w))))
             })
+        }
+    }
+}
+
+// MARK: - Títulos FX · galería y tipografías
+
+struct TitlesPalette: View {
+    @ObservedObject var p: Project
+    var openClip: () -> Void
+    @State private var previews: [String: NSImage] = [:]
+    @State private var dropHover = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Pon el cabezal donde quieras el título y pulsa una plantilla. Todo es editable en la pestaña Clip.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
+                    ForEach(TitleSpec.presetNames, id: \.self) { name in
+                        Button {
+                            p.addTitle(name)
+                            openClip()
+                        } label: {
+                            VStack(spacing: 4) {
+                                ZStack {
+                                    Color(white: 0.15)
+                                    if let img = previews[name] {
+                                        Image(nsImage: img).resizable().aspectRatio(16 / 9, contentMode: .fit)
+                                    } else {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                }
+                                .aspectRatio(16 / 9, contentMode: .fit)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                Text(name).font(.caption).lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Divider()
+                Text("TIPOGRAFÍAS PROPIAS").font(.caption.bold()).foregroundStyle(.secondary)
+                Text("Descarga tipografías (por ejemplo de dafont.es) y arrástralas aquí: el .zip tal cual o los archivos .ttf / .otf. Revisa la licencia de cada una si vas a usarla en trabajos comerciales.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(spacing: 6) {
+                    Image(systemName: "textformat").font(.title2)
+                    Text("Suelta aquí tus tipografías").font(.caption)
+                }
+                .frame(maxWidth: .infinity, minHeight: 70)
+                .background(dropHover ? Color.accentColor.opacity(0.2) : Color.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .onDrop(of: [.fileURL], isTargeted: $dropHover) { providers in
+                    let project = p
+                    for pr in providers {
+                        _ = pr.loadObject(ofClass: URL.self) { url, _ in
+                            if let url { Task { @MainActor in project.importFonts([url]) } }
+                        }
+                    }
+                    return true
+                }
+                HStack {
+                    Button("Importar…") { p.importFontsDialog() }
+                    Button("Abrir carpeta") { p.openFontsFolder() }
+                    Button("Recargar") { p.reloadFonts() }
+                }
+                .controlSize(.small)
+                if p.customFonts.isEmpty {
+                    Text("Aún no has añadido ninguna.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(p.customFonts, id: \.self) { f in
+                        Text(f).font(.custom(f, size: 15)).lineLimit(1)
+                    }
+                }
+            }
+            .padding(12)
+        }
+        .task {
+            for name in TitleSpec.presetNames where previews[name] == nil {
+                previews[name] = TitleRenderer.preview(TitleSpec.preset(name))
+                await Task.yield()
+            }
+        }
+    }
+}
+
+struct FontPickerView: View {
+    let current: String
+    let custom: [String]
+    let onPick: (String) -> Void
+    @State private var query = ""
+    private static let all = FontLibrary.allFontNames()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Buscar tipografía", text: $query).textFieldStyle(.roundedBorder)
+            List {
+                if !custom.isEmpty {
+                    Section("Mis tipografías") {
+                        ForEach(custom.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { row($0) }
+                    }
+                }
+                Section("Del sistema") {
+                    ForEach(Self.all.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.prefix(400), id: \.self) { row($0) }
+                }
+            }
+            .frame(width: 300, height: 340)
+        }
+        .padding(10)
+    }
+
+    private func row(_ name: String) -> some View {
+        Button { onPick(name) } label: {
+            HStack {
+                Text(name).font(.custom(name, size: 15)).lineLimit(1)
+                Spacer()
+                if name == current { Image(systemName: "checkmark") }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Títulos FX · inspector
+
+struct TitleInspector: View {
+    @ObservedObject var p: Project
+    let clip: Clip
+    @State private var showFonts = false
+    @State private var showSubFonts = false
+
+    private var s: TitleSpec { clip.title ?? TitleSpec() }
+    private func mutate(_ f: (inout TitleSpec) -> Void) { p.modifyTitle(clip.id, f) }
+
+    private func num(_ title: String, _ v: Double, _ range: ClosedRange<Double>, _ fmt: String,
+                     _ apply: @escaping (inout TitleSpec, Double) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(title).font(.caption).lineLimit(1).frame(width: 92, alignment: .leading)
+            Slider(value: Binding(get: { v }, set: { nv in mutate { apply(&$0, nv) } }), in: range,
+                   onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+            Text(String(format: fmt, v)).font(.caption.monospacedDigit()).frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    private func color(_ title: String, _ c: RGBA, _ apply: @escaping (inout TitleSpec, RGBA) -> Void) -> some View {
+        ColorPicker(title, selection: Binding(
+            get: { Color(.sRGB, red: c.r, green: c.g, blue: c.b, opacity: c.a) },
+            set: { col in
+                let ns = NSColor(col).usingColorSpace(.sRGB) ?? .white
+                mutate { apply(&$0, RGBA(Double(ns.redComponent), Double(ns.greenComponent), Double(ns.blueComponent), Double(ns.alphaComponent))) }
+            }), supportsOpacity: true)
+        .font(.caption)
+    }
+
+    private func toggle(_ title: String, _ v: Bool, _ apply: @escaping (inout TitleSpec, Bool) -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { v }, set: { nv in mutate { apply(&$0, nv) } }))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(.caption.bold())
+    }
+
+    private func box<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            box("Texto") {
+                TextEditor(text: Binding(get: { s.text }, set: { v in mutate { $0.text = v } }))
+                    .font(.body)
+                    .frame(height: 54)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.black.opacity(0.3))
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                TextField("Subtítulo (opcional)", text: Binding(get: { s.subtitle }, set: { v in mutate { $0.subtitle = v } }))
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Button { showFonts = true } label: { Text(s.font).font(.custom(s.font, size: 13)).lineLimit(1) }
+                        .popover(isPresented: $showFonts) {
+                            FontPickerView(current: s.font, custom: p.customFonts) { f in mutate { $0.font = f } }
+                        }
+                    Spacer()
+                    Toggle("MAYÚSCULAS", isOn: Binding(get: { s.uppercase }, set: { v in mutate { $0.uppercase = v } }))
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                }
+                num("Tamaño", s.size, 10...600, "%.0f") { $0.size = $1 }
+                num("Espaciado", s.tracking, -20...80, "%.0f") { $0.tracking = $1 }
+                num("Interlineado", s.lineSpacing, 0.6...2, "%.2f") { $0.lineSpacing = $1 }
+                num("Inclinación", s.slant, -30...30, "%.0f°") { $0.slant = $1 }
+                Picker("", selection: Binding(get: { s.align }, set: { v in mutate { $0.align = v } })) {
+                    ForEach(TitleAlign.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                num("Posición X", s.posX, -0.2...1.2, "%.2f") { $0.posX = $1 }
+                num("Posición Y", s.posY, -0.2...1.2, "%.2f") { $0.posY = $1 }
+                if !s.subtitle.isEmpty {
+                    HStack {
+                        Text("Subtítulo").font(.caption)
+                        Button { showSubFonts = true } label: { Text(s.subFont).font(.custom(s.subFont, size: 12)).lineLimit(1) }
+                            .popover(isPresented: $showSubFonts) {
+                                FontPickerView(current: s.subFont, custom: p.customFonts) { f in mutate { $0.subFont = f } }
+                            }
+                    }
+                    num("Tamaño subtítulo", s.subSize, 8...300, "%.0f") { $0.subSize = $1 }
+                    color("Color subtítulo", s.subColor) { $0.subColor = $1 }
+                }
+            }
+            box("Relleno") {
+                toggle("Relleno", s.fillOn) { $0.fillOn = $1 }
+                color("Color", s.color) { $0.color = $1 }
+                toggle("Degradado", s.gradientOn) { $0.gradientOn = $1 }
+                if s.gradientOn { color("Color inferior", s.color2) { $0.color2 = $1 } }
+            }
+            box("Contorno") {
+                toggle("Contorno", s.strokeOn) { $0.strokeOn = $1 }
+                if s.strokeOn {
+                    num("Grosor", s.strokeWidth, 0.5...30, "%.1f") { $0.strokeWidth = $1 }
+                    color("Color", s.strokeColor) { $0.strokeColor = $1 }
+                }
+            }
+            box("Relieve y 3D") {
+                toggle("Relieve (bisel)", s.bevelOn) { $0.bevelOn = $1 }
+                if s.bevelOn { num("Tamaño", s.bevelSize, 1...20, "%.1f") { $0.bevelSize = $1 } }
+                toggle("Extrusión 3D", s.extrudeOn) { $0.extrudeOn = $1 }
+                if s.extrudeOn {
+                    num("Profundidad", s.extrudeDepth, 1...60, "%.0f") { $0.extrudeDepth = $1 }
+                    num("Ángulo", s.extrudeAngle, -180...180, "%.0f°") { $0.extrudeAngle = $1 }
+                    color("Color lateral", s.extrudeColor) { $0.extrudeColor = $1 }
+                }
+            }
+            box("Sombra y resplandor") {
+                toggle("Sombra", s.shadowOn) { $0.shadowOn = $1 }
+                if s.shadowOn {
+                    num("Distancia X", s.shadowX, -40...40, "%.0f") { $0.shadowX = $1 }
+                    num("Distancia Y", s.shadowY, -40...40, "%.0f") { $0.shadowY = $1 }
+                    num("Suavidad", s.shadowBlur, 0...60, "%.0f") { $0.shadowBlur = $1 }
+                    color("Color", s.shadowColor) { $0.shadowColor = $1 }
+                }
+                toggle("Resplandor", s.glowOn) { $0.glowOn = $1 }
+                if s.glowOn {
+                    num("Radio", s.glowRadius, 2...80, "%.0f") { $0.glowRadius = $1 }
+                    color("Color", s.glowColor) { $0.glowColor = $1 }
+                }
+            }
+            box("Franja") {
+                toggle("Franja detrás del texto", s.bandOn) { $0.bandOn = $1 }
+                if s.bandOn {
+                    color("Color", s.bandColor) { $0.bandColor = $1 }
+                    num("Margen horiz.", s.bandPadX, 0...200, "%.0f") { $0.bandPadX = $1 }
+                    num("Margen vert.", s.bandPadY, 0...120, "%.0f") { $0.bandPadY = $1 }
+                    num("Inclinación", s.bandSkew, -40...40, "%.0f°") { $0.bandSkew = $1 }
+                    toggle("De lado a lado", s.bandFullWidth) { $0.bandFullWidth = $1 }
+                    toggle("Barra de acento", s.accentOn) { $0.accentOn = $1 }
+                    if s.accentOn {
+                        color("Color acento", s.accentColor) { $0.accentColor = $1 }
+                        num("Ancho acento", s.accentWidth, 2...60, "%.0f") { $0.accentWidth = $1 }
+                    }
+                }
+            }
+            box("Animación") {
+                Picker("Entrada", selection: Binding(get: { s.animIn }, set: { v in mutate { $0.animIn = v } })) {
+                    ForEach(TitleAnim.allCases) { Text($0.name).tag($0) }
+                }
+                .font(.caption)
+                num("Duración entrada", s.inDur, 0.1...3, "%.1f s") { $0.inDur = $1 }
+                Picker("Salida", selection: Binding(get: { s.animOut }, set: { v in mutate { $0.animOut = v } })) {
+                    ForEach(TitleAnim.allCases.filter { $0 != .typewriter }) { Text($0.name).tag($0) }
+                }
+                .font(.caption)
+                num("Duración salida", s.outDur, 0.1...3, "%.1f s") { $0.outDur = $1 }
+                Text("Para animaciones a tu gusto usa Movimiento (escala, posición, rotación, opacidad) con el cronómetro ⏱ de los fotogramas clave, o arrastra el título en el visor.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
