@@ -253,6 +253,7 @@ final class BlankStore: @unchecked Sendable {
     static let shared = BlankStore()
     private let lock = NSLock()
     private var value: (AVAssetTrack, CMTimeRange)?
+    private var asset: AVURLAsset?   // hay que conservar el archivo abierto o la pista deja de servir
 
     var track: (AVAssetTrack, CMTimeRange)? {
         lock.lock()
@@ -302,6 +303,7 @@ final class BlankStore: @unchecked Sendable {
             guard let t = try await asset.loadTracks(withMediaType: .video).first else { return }
             let r = try await t.load(.timeRange)
             lock.lock()
+            self.asset = asset
             value = (t, r)
             lock.unlock()
         } catch {
