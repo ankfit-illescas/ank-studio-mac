@@ -986,8 +986,9 @@ final class EngineTests: XCTestCase {
             cnt += 1
         }
         let rmsEst = sqrt(se / Double(cnt))
+        let dbg = (1..<8).map { f in String(format: "f%d est(%.1f,%.1f) zonas %d", f, tr.frames[f].m.tx, tr.frames[f].m.ty, tr.frames[f].points) }.joined(separator: "; ")
         print(String(format: "Error RMS de la estimación por fotograma: %.3f px de análisis", rmsEst))
-        XCTAssertLessThan(rmsEst, 0.6)
+        XCTAssertLessThan(rmsEst, 0.6, dbg)
 
         // Trayectoria: vibración frente al paneo ideal, antes y después
         var c2 = cfg

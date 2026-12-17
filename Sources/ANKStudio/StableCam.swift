@@ -181,7 +181,8 @@ enum StabAnalyzer {
     }
 
     /// Busca dónde está en `cur` el parche de `prev` centrado en (cx, cy). Devuelve desplazamiento subpíxel y calidad.
-    static func match(_ prev: Gray, _ cur: Gray, cx: Int, cy: Int, half: Int, search: Int, gx: Int, gy: Int)
+    static func match(_ prev: Gray, _ cur: Gray, cx: Int, cy: Int, half: Int, search: Int, gx: Int, gy: Int,
+                      exhaustive: Bool = false)
         -> (dx: Double, dy: Double, best: Float, ratio: Float)? {
         let w = prev.w, h = prev.h
         guard cx - half >= 0, cy - half >= 0, cx + half < w, cy + half < h else { return nil }
@@ -201,7 +202,7 @@ enum StabAnalyzer {
                             let rp = (cy + yy) * w + cx
                             let rc = (oy + yy) * w + ox
                             for xx in -half...half { s += abs(P[rp + xx] - C[rc + xx]) }
-                            if s > best { break }
+                            if !exhaustive && s > best { break }   // atajo (la unicidad solo se mide en modo completo)
                         }
                         sads[(j + search) * side + (i + search)] = s
                         if s < best { best = s; bi = i; bj = j }
@@ -261,8 +262,9 @@ enum StabAnalyzer {
                 cells += 1
                 guard stdDev(prev, cx: cx, cy: cy, half: half) > 4 else { continue }   // poca textura
                 // Grueso (mitad de resolución) y fino
-                guard let coarse = match(prevHalf, curHalf, cx: cx / 2, cy: cy / 2, half: max(4, half / 2), search: 10, gx: 0, gy: 0),
-                      coarse.ratio < 0.9 else { continue }
+                guard let coarse = match(prevHalf, curHalf, cx: cx / 2, cy: cy / 2, half: max(5, half / 2), search: 12, gx: 0, gy: 0,
+                                         exhaustive: true),
+                      coarse.ratio < 0.85 else { continue }
                 guard let fine = match(prev, cur, cx: cx, cy: cy, half: half, search: 2,
                                        gx: Int((coarse.dx * 2).rounded()), gy: Int((coarse.dy * 2).rounded())) else { continue }
                 // Comprobación de vuelta
