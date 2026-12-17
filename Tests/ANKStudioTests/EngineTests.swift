@@ -2,6 +2,7 @@ import XCTest
 import AVFoundation
 import CoreVideo
 import ImageIO
+import UniformTypeIdentifiers
 @testable import ANKStudio
 
 /// Pruebas automáticas que se ejecutan en el Mac de GitHub en cada compilación.
@@ -1118,5 +1119,170 @@ final class EngineTests: XCTestCase {
         }
         print(String(format: "Cámara fija: desviación máxima del fondo %.2f px de análisis", resid))
         XCTAssertLessThan(resid, 1.5)
+    }
+
+    // MARK: Image Studio · Fase 1
+
+    @MainActor
+    func px(_ d: ImageDoc, _ x: Int, _ y: Int) -> (Int, Int, Int, Int) { d.sample(CGPoint(x: x, y: y)) ?? (-1, -1, -1, -1) }
+
+    @MainActor
+    func testImageMilestone() throws {
+        // Pintar en una capa, ocultar parte con máscara, guardar, reabrir y recuperarla
+        let d = ImageDoc(name: "Hito", width: 200, height: 100, background: CGColor(gray: 1, alpha: 1))
+        let layer = d.addLayer(name: "Pintura")
+        var b = BrushSettings()
+        b.size = 30; b.hardness = 0.99
+        let red = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        XCTAssertTrue(d.beginStroke(at: CGPoint(x: 10, y: 50), color: red, settings: b, erase: false))
+        d.strokeTo(CGPoint(x: 190, y: 50))
+        d.endStroke()
+        XCTAssertGreaterThan(px(d, 50, 50).0, 240); XCTAssertLessThan(px(d, 50, 50).1, 15)
+        XCTAssertGreaterThan(px(d, 150, 50).0, 240)
+        XCTAssertEqual(px(d, 50, 10).1, 255)                  // fuera del trazo sigue blanco
+
+        // Máscara: negro sobre la mitad izquierda la oculta
+        d.addMask()
+        XCTAssertTrue(d.editingMask)
+        d.makeSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 100, height: 100), transform: nil), mode: .replace)
+        d.fillSelection(nil)                                   // en máscara: negro = ocultar
+        d.deselect()
+        XCTAssertEqual(px(d, 50, 50).1, 255, "la mitad izquierda debe quedar oculta (blanco del fondo)")
+        XCTAssertGreaterThan(px(d, 150, 50).0, 240); XCTAssertLessThan(px(d, 150, 50).1, 15)
+        XCTAssertGreaterThan(Img.read(layer.pixels, IRect(x: 50, y: 50, w: 1, h: 1))[3], 200, "los píxeles siguen en la capa")
+
+        // Guardar y reabrir
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hito-\(UUID().uuidString).creankimg")
+        try d.save(to: url)
+        XCTAssertFalse(d.dirty)
+        let r = try ImageDoc.open(url)
+        XCTAssertEqual(r.layers.count, 2)
+        XCTAssertNotNil(r.layers[1].mask)
+        XCTAssertEqual(px(r, 50, 50).1, 255)
+        XCTAssertGreaterThan(px(r, 150, 50).0, 240)
+        // Recuperar: pintar blanco en la máscara devuelve el rojo
+        r.activeID = r.layers[1].id
+        r.editingMask = true
+        var b2 = BrushSettings()
+        b2.size = 60; b2.hardness = 0.99
+        r.beginStroke(at: CGPoint(x: 20, y: 50), color: CGColor(gray: 1, alpha: 1), settings: b2, erase: false)
+        r.strokeTo(CGPoint(x: 80, y: 50))
+        r.endStroke()
+        XCTAssertGreaterThan(px(r, 50, 50).0, 240); XCTAssertLessThan(px(r, 50, 50).1, 15)
+
+        // Exportar PNG y JPEG
+        let png = FileManager.default.temporaryDirectory.appendingPathComponent("hito-\(UUID().uuidString).png")
+        try r.export(.png, to: png)
+        let back = try XCTUnwrap(Img.loadImage(png))
+        XCTAssertEqual(back.width, 200); XCTAssertEqual(back.height, 100)
+        let jpg = FileManager.default.temporaryDirectory.appendingPathComponent("hito-\(UUID().uuidString).jpg")
+        try r.export(.jpeg, to: jpg)
+        XCTAssertTrue(r.dirty, "exportar no debe quitar el aviso de cambios sin guardar")
+    }
+
+    @MainActor
+    func testBrushOpacityVsFlowAndUndo() {
+        // Opacidad 30 %: ir y volver sin soltar no pasa del 30 %. Flujo 30 %: se acumula.
+        func paint(_ opacity: Double, _ flow: Double, lift: Bool) -> Int {
+            let d = ImageDoc(name: "P", width: 120, height: 40, background: nil)
+            var b = BrushSettings()
+            b.size = 20; b.hardness = 0.99; b.opacity = opacity; b.flow = flow; b.spacing = 0.1
+            let c = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            d.beginStroke(at: CGPoint(x: 10, y: 20), color: c, settings: b, erase: false)
+            d.strokeTo(CGPoint(x: 110, y: 20))
+            if lift { d.endStroke(); d.beginStroke(at: CGPoint(x: 110, y: 20), color: c, settings: b, erase: false) }
+            d.strokeTo(CGPoint(x: 10, y: 20))
+            d.endStroke()
+            return px(d, 60, 20).3
+        }
+        let op = paint(0.3, 1, lift: false), opLift = paint(0.3, 1, lift: true), fl = paint(1, 0.3, lift: false)
+        print("alfa: opacidad 30 % ida y vuelta \(op), levantando \(opLift), flujo 30 % \(fl)")
+        XCTAssertLessThan(abs(op - 77), 6)            // 0,3 × 255
+        XCTAssertGreaterThan(opLift, op + 30)         // dos trazos se suman
+        XCTAssertGreaterThan(fl, 150)                 // el flujo se acumula con las impresiones
+
+        // Historial: diez operaciones, deshacer diez = estado inicial exacto; rehacer = estado final
+        let d = ImageDoc(name: "H", width: 80, height: 60, background: CGColor(gray: 0.5, alpha: 1))
+        let initial = d.composite().flatMap(Img.pngData)
+        var b = BrushSettings()
+        b.size = 10
+        for i in 0..<4 {
+            d.beginStroke(at: CGPoint(x: 5 + i * 15, y: 10), color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), settings: b, erase: false)
+            d.strokeTo(CGPoint(x: 5 + i * 15, y: 50)); d.endStroke()
+        }
+        d.addLayer()
+        d.makeSelection(path: CGPath(rect: CGRect(x: 10, y: 10, width: 30, height: 20), transform: nil), mode: .replace)
+        d.fillSelection(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        d.deselect()
+        d.beginMove(); d.moveTo(CGSize(width: 7, height: 3)); d.endMove()
+        d.duplicateLayer()
+        d.addMask()
+        let final = d.composite().flatMap(Img.pngData)
+        XCTAssertEqual(d.undoStack.count, 10)
+        for _ in 0..<10 { d.undo() }
+        XCTAssertEqual(d.composite().flatMap(Img.pngData), initial)
+        XCTAssertEqual(d.layers.count, 1)
+        for _ in 0..<10 { d.redo() }
+        XCTAssertEqual(d.composite().flatMap(Img.pngData), final)
+    }
+
+    @MainActor
+    func testSelectionsAndEraser() {
+        let d = ImageDoc(name: "S", width: 200, height: 100, background: CGColor(gray: 1, alpha: 1))
+        let l = d.addLayer()
+        // Elipse: las esquinas de su caja quedan fuera
+        d.makeSelection(path: CGPath(ellipseIn: CGRect(x: 50, y: 10, width: 100, height: 80), transform: nil), mode: .replace)
+        d.fillSelection(CGColor(srgbRed: 0, green: 0.5, blue: 0, alpha: 1))
+        XCTAssertLessThan(px(d, 100, 50).0, 20)        // centro relleno (verde)
+        XCTAssertEqual(px(d, 52, 12).0, 255)            // esquina de la caja sin tocar
+        // Restar un rectángulo
+        d.makeSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 200, height: 100), transform: nil), mode: .replace)
+        d.makeSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 100, height: 100), transform: nil), mode: .subtract)
+        d.fillSelection(nil)                            // borra solo la mitad derecha de la capa
+        XCTAssertLessThan(px(d, 90, 50).0, 20)          // izquierda conserva el verde
+        XCTAssertEqual(px(d, 110, 50).0, 255)           // derecha borrada: se ve el fondo
+        // Pintar fuera de la selección no cambia nada
+        d.makeSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 40, height: 40), transform: nil), mode: .replace)
+        var b = BrushSettings()
+        b.size = 20
+        d.beginStroke(at: CGPoint(x: 100, y: 80), color: CGColor(gray: 0, alpha: 1), settings: b, erase: false)
+        d.endStroke()
+        XCTAssertEqual(px(d, 100, 80).0, 255)
+        d.deselect()
+        // Borrador al 50 %
+        let d2 = ImageDoc(name: "E", width: 60, height: 60, background: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        var e = BrushSettings()
+        e.size = 30; e.hardness = 0.99; e.opacity = 0.5
+        d2.beginStroke(at: CGPoint(x: 30, y: 30), color: CGColor(gray: 0, alpha: 1), settings: e, erase: true)
+        d2.endStroke()
+        XCTAssertLessThan(abs(px(d2, 30, 30).3 - 128), 6)
+        _ = l
+        // Mover la capa: el contenido se desplaza
+        let d3 = ImageDoc(name: "M", width: 100, height: 100, background: nil)
+        d3.makeSelection(path: CGPath(rect: CGRect(x: 10, y: 10, width: 10, height: 10), transform: nil), mode: .replace)
+        d3.fillSelection(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        d3.deselect()
+        d3.beginMove(); d3.moveTo(CGSize(width: 50, height: 30)); d3.endMove()
+        XCTAssertEqual(px(d3, 15, 15).3, 0)
+        XCTAssertGreaterThan(px(d3, 65, 45).2, 240)
+    }
+
+    @MainActor
+    func testOpenPhotoWithOrientation() throws {
+        // Foto apaisada 300×100 guardada con orientación EXIF 6 (girada): debe abrirse en vertical 100×300
+        let ctx = Img.rgba(300, 100)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 100))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("exif-\(UUID().uuidString).jpg")
+        let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let d = try XCTUnwrap(ImageDoc.fromImage(url))
+        XCTAssertEqual(d.width, 100)
+        XCTAssertEqual(d.height, 300)
+        // Truncado: no debe abrirse ni colgarse
+        let bad = FileManager.default.temporaryDirectory.appendingPathComponent("mal-\(UUID().uuidString).creankimg")
+        try Data("{\"format\":\"x\"".utf8).write(to: bad)
+        XCTAssertThrowsError(try ImageDoc.open(bad))
     }
 }

@@ -13,9 +13,13 @@ struct ANKStudioApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Nuevo proyecto…") { Project.shared.confirmNewProject() }
+                Button("Nuevo…") {
+                    if Project.shared.workspace == .foto { ImageStudio.shared.showNewDoc = true } else { Project.shared.confirmNewProject() }
+                }
                     .keyboardShortcut("n")
-                Button("Abrir proyecto…") { Project.shared.openDialog() }
+                Button("Abrir…") {
+                    if Project.shared.workspace == .foto { ImageStudio.shared.openDialog() } else { Project.shared.openDialog() }
+                }
                     .keyboardShortcut("o")
                 Button("Recuperar proyecto (autoguardado)…") { Project.shared.recoverAutosave() }
                 Divider()
@@ -23,18 +27,26 @@ struct ANKStudioApp: App {
                     .keyboardShortcut("i")
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Guardar") { Project.shared.save(as: false) }
+                Button("Guardar") {
+                    if Project.shared.workspace == .foto { ImageStudio.shared.save(as: false) } else { Project.shared.save(as: false) }
+                }
                     .keyboardShortcut("s")
-                Button("Guardar como…") { Project.shared.save(as: true) }
+                Button("Guardar como…") {
+                    if Project.shared.workspace == .foto { ImageStudio.shared.save(as: true) } else { Project.shared.save(as: true) }
+                }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Divider()
                 Button("Exportar vídeo…") { Project.shared.showExport = true }
                     .keyboardShortcut("m")
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Deshacer") { Project.shared.undoAction() }
+                Button("Deshacer") {
+                    if Project.shared.workspace == .foto && !(NSApp.keyWindow?.firstResponder is NSText) { ImageStudio.shared.undo() } else { Project.shared.undoAction() }
+                }
                     .keyboardShortcut("z")
-                Button("Rehacer") { Project.shared.redoAction() }
+                Button("Rehacer") {
+                    if Project.shared.workspace == .foto && !(NSApp.keyWindow?.firstResponder is NSText) { ImageStudio.shared.redo() } else { Project.shared.redoAction() }
+                }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandMenu("Secuencia") {
@@ -67,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         Project.shared.installKeys()
+        ImageStudio.shared.installKeys()
         showSplash()
     }
 
@@ -166,7 +179,9 @@ struct RootView: View {
             switch p.workspace {
             case .video:
                 VideoWorkspace(p: p)
-            case .foto, .historias:
+            case .foto:
+                PhotoWorkspace(s: ImageStudio.shared)
+            case .historias:
                 ZStack {
                     Color(white: 0.13)
                     VStack(spacing: 12) {
