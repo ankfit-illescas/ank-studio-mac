@@ -275,6 +275,7 @@ struct ProgramMonitor: View {
             }
             .padding(8)
             PlayerRep(player: p.player)
+                .overlay(MonitorDragOverlay(p: p))
             HStack(spacing: 14) {
                 Text(tc(t.time, fps: p.settings.fps))
                     .font(.system(.body, design: .monospaced))
@@ -408,7 +409,7 @@ struct LeftPanel: View {
             switch tab {
             case 0: BinView(p: p)
             case 2: EffectsPalette(p: p, openClip: { tab = 1 })
-            default: InspectorView(p: p)
+            default: InspectorView(p: p, t: p.transport)
             }
         }
         .background(Color(white: 0.12))
@@ -417,6 +418,7 @@ struct LeftPanel: View {
 
 struct InspectorView: View {
     @ObservedObject var p: Project
+    @ObservedObject var t: Transport
 
     var body: some View {
         let sel = p.selectedClips
@@ -477,13 +479,27 @@ struct InspectorView: View {
                                 .foregroundStyle(.secondary)
                         }
                         section("Movimiento") {
-                            motionSlider("Escala", c, \.motion.scale, 0.1...4, pct: true)
-                            motionSlider("Posición X", c, \.motion.x, -1...1, pct: true)
-                            motionSlider("Posición Y", c, \.motion.y, -1...1, pct: true)
-                            motionSlider("Rotación", c, \.motion.rotation, -180...180, pct: false)
-                            motionSlider("Opacidad", c, \.motion.opacity, 0...1, pct: true)
-                            Button("Restablecer") { p.modifyClip(c.id) { $0.motion = Motion() } }
+                            paramRow("Escala", c, "m.scale", 0.1...4) { "\(Int(($0 * 100).rounded())) %" }
+                            paramRow("Posición X", c, "m.x", -1...1) { "\(Int(($0 * 100).rounded())) %" }
+                            paramRow("Posición Y", c, "m.y", -1...1) { "\(Int(($0 * 100).rounded())) %" }
+                            paramRow("Rotación", c, "m.rotation", -180...180) { "\(Int($0.rounded()))°" }
+                            paramRow("Opacidad", c, "m.opacity", 0...1) { "\(Int(($0 * 100).rounded())) %" }
+                            HStack {
+                                Button("Restablecer") {
+                                    p.modifyClip(c.id) { cl in
+                                        cl.motion = Motion()
+                                        for k in cl.keyframes.keys where k.hasPrefix("m.") { cl.keyframes[k] = nil }
+                                    }
+                                }
                                 .controlSize(.small)
+                                Spacer()
+                                Text("Arrastra en el visor para mover · pellizca para escalar")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("⏱ activa los fotogramas clave: cada cambio en otro punto del cabezal crea uno nuevo.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                         section("Efectos") {
                             if c.effects.isEmpty {
@@ -556,6 +572,50 @@ struct InspectorView: View {
         }
     }
 
+    /// Fila de parámetro con cronómetro y fotogramas clave (como en Adobe).
+    private func paramRow(_ title: String, _ c: Clip, _ key: String, _ range: ClosedRange<Double>,
+                          fmt: @escaping (Double) -> String) -> some View {
+        let kt = c.kfTime(t.time)
+        let ks = c.keyframes[key] ?? []
+        let animated = !ks.isEmpty
+        let v = c.value(key, at: kt)
+        let tol = 0.5 / Double(max(1, p.settings.fps))
+        let onKey = ks.contains { abs($0.t - kt) < tol }
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Button { p.toggleAnimation(c.id, key) } label: {
+                    Image(systemName: "stopwatch").foregroundStyle(animated ? Color.orange : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help(animated ? "Quitar animación" : "Animar con fotogramas clave")
+                Text(title).font(.caption).lineLimit(1).frame(width: 84, alignment: .leading)
+                Slider(value: Binding(get: { v }, set: { p.setParam(c.id, key, $0) }), in: range,
+                       onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
+                Text(fmt(v)).font(.caption.monospacedDigit()).frame(width: 44, alignment: .trailing)
+            }
+            if animated {
+                HStack(spacing: 6) {
+                    Button { p.jumpKeyframe(c, key, -1) } label: { Image(systemName: "chevron.left") }
+                        .help("Fotograma clave anterior")
+                    Button { p.toggleKeyframeHere(c.id, key) } label: {
+                        Image(systemName: onKey ? "diamond.fill" : "diamond").foregroundStyle(onKey ? Color.orange : Color.primary)
+                    }
+                    .help(onKey ? "Borrar este fotograma clave" : "Añadir fotograma clave aquí")
+                    Button { p.jumpKeyframe(c, key, 1) } label: { Image(systemName: "chevron.right") }
+                        .help("Fotograma clave siguiente")
+                    KeyframeStrip(start: c.kfStart, span: c.length, keys: ks, now: kt) { k in
+                        p.player.pause()
+                        p.seek(c.seqTime(k))
+                    }
+                    .frame(height: 14)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .padding(.leading, 22)
+            }
+        }
+    }
+
     private func motionSlider(_ title: String, _ c: Clip, _ kp: WritableKeyPath<Clip, Double>,
                               _ range: ClosedRange<Double>, pct: Bool) -> some View {
         let v = c[keyPath: kp]
@@ -583,23 +643,13 @@ struct InspectorView: View {
                 Label(e.kind.name, systemImage: e.kind.icon).font(.callout.bold())
                 Spacer()
                 Button {
-                    p.modifyClip(c.id) { $0.effects.removeAll { $0.id == e.id } }
+                    p.removeEffect(c.id, e.id)
                 } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
                 .help("Quitar efecto")
             }
             ForEach(e.kind.params, id: \.key) { prm in
-                HStack {
-                    Text(prm.label).font(.caption).frame(width: 96, alignment: .leading)
-                    Slider(value: Binding(get: { e.v(prm.key) }, set: { nv in
-                        p.modifyClip(c.id) { cl in
-                            if let i = cl.effects.firstIndex(where: { $0.id == e.id }) { cl.effects[i].values[prm.key] = nv }
-                        }
-                    }), in: prm.min...prm.max, onEditingChanged: { $0 ? p.beginLive() : p.endLive() })
-                    Text(String(format: "%.2f", e.v(prm.key)))
-                        .font(.caption.monospacedDigit())
-                        .frame(width: 38, alignment: .trailing)
-                }
+                paramRow(prm.label, c, Clip.fxKey(e.id, prm.key), prm.min...prm.max) { String(format: "%.2f", $0) }
             }
         }
         .padding(8)
@@ -673,6 +723,100 @@ struct EffectsPalette: View {
                 }
             }
             .padding(12)
+        }
+    }
+}
+
+// MARK: - Fotogramas clave: tira con diamantes
+
+struct KeyframeStrip: View {
+    let start: Double
+    let span: Double
+    let keys: [Keyframe]
+    let now: Double
+    let onSeek: (Double) -> Void
+
+    private func xPos(_ t: Double, _ w: CGFloat) -> CGFloat {
+        CGFloat((t - start) / max(0.001, span)) * w
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.07))
+                Rectangle().fill(Color.red).frame(width: 1.5)
+                    .offset(x: min(max(0, xPos(now, g.size.width)), g.size.width - 1.5))
+                ForEach(Array(keys.enumerated()), id: \.offset) { _, k in
+                    Image(systemName: "diamond.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(.orange)
+                        .offset(x: xPos(k.t, g.size.width) - 4)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let u = Double(max(0, min(1, v.location.x / max(1, g.size.width))))
+                onSeek(start + u * span)
+            })
+        }
+    }
+}
+
+// MARK: - Mover y escalar el clip arrastrando en el visor
+
+struct MonitorDragOverlay: View {
+    @ObservedObject var p: Project
+    @State private var target: UUID?
+    @State private var startX = 0.0
+    @State private var startY = 0.0
+    @State private var startScale = 1.0
+    @State private var pinching = false
+
+    private func videoRect(_ size: CGSize) -> CGSize {
+        let W = Double(p.settings.width), H = Double(p.settings.height)
+        let s = min(Double(size.width) / W, Double(size.height) / H)
+        return CGSize(width: W * s, height: H * s)
+    }
+
+    private func grab() -> Clip? {
+        if let id = target, let c = p.clips.first(where: { $0.id == id }) { return c }
+        guard let c = p.monitorTarget() else { return nil }
+        target = c.id
+        let kt = c.kfTime(p.transport.time)
+        startX = c.value("m.x", at: kt)
+        startY = c.value("m.y", at: kt)
+        startScale = c.value("m.scale", at: kt)
+        p.beginLive()
+        return c
+    }
+
+    private func release() {
+        if target != nil { p.endLive() }
+        target = nil
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { v in
+                        guard !pinching, let c = grab() else { return }
+                        let r = videoRect(g.size)
+                        p.setParam(c.id, "m.x", startX + Double(v.translation.width / max(1, r.width)))
+                        p.setParam(c.id, "m.y", startY + Double(v.translation.height / max(1, r.height)))
+                    }
+                    .onEnded { _ in release() })
+                .simultaneousGesture(MagnificationGesture()
+                    .onChanged { m in
+                        pinching = true
+                        guard let c = grab() else { return }
+                        p.setParam(c.id, "m.scale", max(0.05, min(8, startScale * Double(m))))
+                    }
+                    .onEnded { _ in
+                        pinching = false
+                        release()
+                    })
         }
     }
 }

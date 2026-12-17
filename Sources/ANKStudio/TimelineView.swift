@@ -10,7 +10,7 @@ final class TimelineNSView: NSView {
     static let header: CGFloat = 64
     static let ruler: CGFloat = 26
     static let vH: CGFloat = 58
-    static let aH: CGFloat = 44
+    static let aH: CGFloat = 58
     static let gap: CGFloat = 8
     static var totalHeight: CGFloat { ruler + CGFloat(Project.vCount) * vH + gap + CGFloat(Project.aCount) * aH }
 
@@ -234,13 +234,13 @@ final class TimelineNSView: NSView {
                 if i0 < w.count {
                     for i in i0..<min(w.count, i0 + span) where w[i] > m { m = w[i] }
                 }
-                let h = max(0.5, CGFloat(m * Float(c.volume)) * amp)
+                let h = max(0.5, CGFloat(sqrt(m) * Float(c.volume)) * amp)
                 wave.move(to: NSPoint(x: xx, y: mid - h))
                 wave.line(to: NSPoint(x: xx, y: mid + h))
                 xx += 1.5
             }
-            NSColor(white: 1, alpha: 0.7).setStroke()
-            wave.lineWidth = 1
+            NSColor(white: 1, alpha: 0.85).setStroke()
+            wave.lineWidth = 1.2
             wave.stroke()
         }
         // Fundidos de audio

@@ -144,7 +144,8 @@ final class EngineTests: XCTestCase {
         }
 
         // Miniaturas y forma de onda no deben fallar con un vídeo sin audio
-        XCTAssertEqual(Waveform.peaks(url: src).count, 0)
+        let pk = await Waveform.peaks(url: src)
+        XCTAssertEqual(pk.count, 0)
     }
 
     func testRotatedFit() {
@@ -454,5 +455,40 @@ final class EngineTests: XCTestCase {
         let back = try JSONDecoder().decode(Clip.self, from: data)
         XCTAssertEqual(back, outer)
         XCTAssertEqual(back.uses(r.id), 1)
+    }
+
+    func testKeyframes() async throws {
+        let (r, lr) = try await loadColor("rojo", top: (230, 20, 20))
+        let st = SeqSettings(width: 640, height: 360, fps: 30)
+        var c = Clip(mediaId: r.id, track: 0, isAudioOnly: false, start: 10, inPoint: 1, outPoint: 3, linkedAudio: false)
+        // Opacidad animada: 0 al principio del clip, 1 al final
+        c.keyframes["m.opacity"] = [Keyframe(t: c.kfTime(10), v: 0), Keyframe(t: c.kfTime(12), v: 1)]
+        XCTAssertEqual(c.value("m.opacity", at: c.kfTime(11)), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(c.animated(at: 11.5).motion.opacity, 0.75, accuracy: 1e-9)
+        // Recortar el principio no mueve las claves (ancladas al material)
+        var trimmed = c
+        trimmed.start += 0.5
+        trimmed.inPoint += 0.5
+        XCTAssertEqual(trimmed.value("m.opacity", at: trimmed.kfTime(11)), 0.5, accuracy: 1e-9)
+        // Cortar tampoco
+        let parts = ClipOps.split(c, at: 11)
+        XCTAssertEqual(parts[1].animated(at: 11.5).motion.opacity, 0.75, accuracy: 1e-9)
+
+        let b = CompositionBuilder.build(clips: [c], loaded: [r.id: lr], settings: st)
+        let f0 = Self.sample(try await Self.frame(b, at: 10.05), 0.5, 0.5)
+        let f1 = Self.sample(try await Self.frame(b, at: 11.95), 0.5, 0.5)
+        print("clave inicio \(f0) final \(f1)")
+        XCTAssertLessThan(f0.0, 40)
+        XCTAssertGreaterThan(f1.0, 180)
+
+        // Clave de un parámetro de efecto
+        var e = Effect(kind: .blur)
+        e.values["radio"] = 0
+        c.effects = [e]
+        let key = Clip.fxKey(e.id, "radio")
+        c.keyframes = [key: [Keyframe(t: c.kfTime(10), v: 0), Keyframe(t: c.kfTime(12), v: 40)]]
+        XCTAssertEqual(c.animated(at: 11).effects[0].v("radio"), 20, accuracy: 1e-9)
+        let data = try JSONEncoder().encode(c)
+        XCTAssertEqual(try JSONDecoder().decode(Clip.self, from: data), c)
     }
 }

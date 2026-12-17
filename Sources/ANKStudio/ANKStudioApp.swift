@@ -6,7 +6,7 @@ struct ANKStudioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        WindowGroup("ANK Studio") {
+        WindowGroup("CreAnk-Te") {
             RootView(p: Project.shared)
                 .frame(minWidth: 1100, minHeight: 720)
                 .preferredColorScheme(.dark)
@@ -61,10 +61,50 @@ struct ANKStudioApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var splash: NSWindow?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         Project.shared.installKeys()
+        showSplash()
+    }
+
+    /// Pantalla de carga al abrir.
+    private func showSplash() {
+        guard let url = Bundle.main.url(forResource: "splash", withExtension: "jpg"),
+              let img = NSImage(contentsOf: url) else { return }
+        let size = NSSize(width: 836, height: 470)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                         backing: .buffered, defer: false)
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = true
+        w.level = .floating
+        let iv = NSImageView(frame: NSRect(origin: .zero, size: size))
+        iv.image = img
+        iv.imageScaling = .scaleAxesIndependently
+        iv.wantsLayer = true
+        iv.layer?.cornerRadius = 14
+        iv.layer?.masksToBounds = true
+        w.contentView = iv
+        w.center()
+        w.orderFrontRegardless()
+        splash = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let s = self?.splash else { return }
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.4
+                    s.animator().alphaValue = 0
+                }, completionHandler: {
+                    MainActor.assumeIsolated {
+                        s.orderOut(nil)
+                        self?.splash = nil
+                    }
+                })
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -94,10 +134,14 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Text("ANK STUDIO")
-                    .font(.system(size: 14, weight: .black))
-                    .tracking(2)
-                    .padding(.trailing, 6)
+                HStack(spacing: 7) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: 22, height: 22)
+                    Text("CreAnk-Te")
+                        .font(.system(size: 15, weight: .bold))
+                }
+                .padding(.trailing, 6)
                 ForEach(Workspace.allCases) { w in
                     Button {
                         p.workspace = w

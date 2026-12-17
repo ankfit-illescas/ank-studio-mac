@@ -31,6 +31,8 @@ struct Clip: Identifiable, Codable, Equatable {
     /// Si no es nil, es un clip anidado: contiene otros clips (tiempos relativos a su propio inicio).
     var children: [Clip]?
     var nestName: String?
+    /// Fotogramas clave por parámetro («m.scale», «fx.<id>.<param>»…). Tiempo anclado al material.
+    var keyframes: [String: [Keyframe]] = [:]
 
     static let nestMediaID = UUID(uuidString: "00000000-0000-0000-0000-00000000A11D")!
     var isNest: Bool { children != nil }
@@ -53,7 +55,7 @@ struct Clip: Identifiable, Codable, Equatable {
 
 extension Clip {
     enum CodingKeys: String, CodingKey {
-        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName
+        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName, keyframes
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -75,6 +77,67 @@ extension Clip {
         transOut = try c.decodeIfPresent(Transition.self, forKey: .transOut)
         children = try c.decodeIfPresent([Clip].self, forKey: .children)
         nestName = try c.decodeIfPresent(String.self, forKey: .nestName)
+        keyframes = try c.decodeIfPresent([String: [Keyframe]].self, forKey: .keyframes) ?? [:]
+    }
+
+    // MARK: Fotogramas clave
+
+    /// Tiempo de fotograma clave (anclado al material, no cambia al recortar o cortar).
+    func kfTime(_ seqT: Double) -> Double { seqT - start + inPoint / speed }
+    func seqTime(_ kt: Double) -> Double { kt + start - inPoint / speed }
+    var kfStart: Double { inPoint / speed }
+
+    static func fxKey(_ effect: UUID, _ param: String) -> String { "fx.\(effect.uuidString).\(param)" }
+
+    func baseValue(_ key: String) -> Double {
+        switch key {
+        case "m.scale": return motion.scale
+        case "m.x": return motion.x
+        case "m.y": return motion.y
+        case "m.rotation": return motion.rotation
+        case "m.opacity": return motion.opacity
+        default:
+            let parts = key.split(separator: ".")
+            guard parts.count == 3, parts[0] == "fx", let id = UUID(uuidString: String(parts[1])),
+                  let e = effects.first(where: { $0.id == id }) else { return 0 }
+            return e.v(String(parts[2]))
+        }
+    }
+
+    mutating func setBase(_ key: String, _ v: Double) {
+        switch key {
+        case "m.scale": motion.scale = v
+        case "m.x": motion.x = v
+        case "m.y": motion.y = v
+        case "m.rotation": motion.rotation = v
+        case "m.opacity": motion.opacity = v
+        default:
+            let parts = key.split(separator: ".")
+            guard parts.count == 3, parts[0] == "fx", let id = UUID(uuidString: String(parts[1])),
+                  let i = effects.firstIndex(where: { $0.id == id }) else { return }
+            effects[i].values[String(parts[2])] = v
+        }
+    }
+
+    func value(_ key: String, at kt: Double) -> Double {
+        guard let ks = keyframes[key], let first = ks.first, let last = ks.last else { return baseValue(key) }
+        if kt <= first.t { return first.v }
+        if kt >= last.t { return last.v }
+        for i in 1..<ks.count where kt <= ks[i].t {
+            let a = ks[i - 1], b = ks[i]
+            let u = (kt - a.t) / max(1e-9, b.t - a.t)
+            return a.v + (b.v - a.v) * u
+        }
+        return last.v
+    }
+
+    /// El clip con los valores que tocan en ese instante de la secuencia.
+    func animated(at seqT: Double) -> Clip {
+        guard !keyframes.isEmpty else { return self }
+        var c = self
+        let kt = kfTime(seqT)
+        for key in keyframes.keys { c.setBase(key, value(key, at: kt)) }
+        return c
     }
 
     /// Hijos de un anidado con tiempos absolutos y recortados a la ventana visible del anidado.
@@ -100,8 +163,14 @@ extension Clip {
         var c = self
         c.effects = []
         c.motion = Motion()
+        c.keyframes = [:]
         return c
     }
+}
+
+struct Keyframe: Codable, Equatable {
+    var t: Double
+    var v: Double
 }
 
 struct ProjectFile: Codable {

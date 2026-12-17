@@ -212,9 +212,9 @@ enum Waveform {
     static let perSecond = 100
 
     /// Picos de audio (0…1), 100 por segundo.
-    static func peaks(url: URL) -> [Float] {
+    static func peaks(url: URL) async -> [Float] {
         let asset = AVURLAsset(url: url)
-        guard let track = asset.tracks(withMediaType: .audio).first,
+        guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
               let reader = try? AVAssetReader(asset: asset) else { return [] }
         let sr = 8000
         let settings: [String: Any] = [
@@ -304,8 +304,14 @@ final class MediaCache: ObservableObject {
         }
         if item.hasAudio {
             Task.detached(priority: .utility) {
-                let peaks = Waveform.peaks(url: url)
-                await MainActor.run { self.waves[id] = peaks }
+                var peaks = await Waveform.peaks(url: url)
+                // Normaliza: así se ve bien la onda aunque el audio esté bajo
+                if let mx = peaks.max(), mx > 0.005 {
+                    let k = min(1 / mx, 10)
+                    peaks = peaks.map { min(1, $0 * k) }
+                }
+                let final = peaks
+                await MainActor.run { self.waves[id] = final }
             }
         }
     }

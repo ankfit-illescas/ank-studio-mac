@@ -144,7 +144,7 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 canvas = img.composited(over: canvas)
             case .group(let g):
                 // Anidado: se dibuja su contenido como una sola capa y luego sus efectos y movimiento
-                let live = RenderStore.shared.clip(g.clip.id) ?? g.clip
+                let live = (RenderStore.shared.clip(g.clip.id) ?? g.clip).animated(at: t)
                 var img = renderItems(g.items, req, t, rect, over: CIImage(color: .clear).cropped(to: rect))
                 if !live.effects.isEmpty {
                     img = FX.apply(live.effects, to: img, ext: rect, t: t - g.clip.start, length: g.clip.length)
@@ -158,7 +158,7 @@ final class ANKCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     private func layer(_ l: LayerSrc, _ req: AVAsynchronousVideoCompositionRequest, _ t: Double, _ rect: CGRect) -> CIImage? {
         guard let pb = req.sourceFrame(byTrackID: l.trackID) else { return nil }
-        let live = RenderStore.shared.clip(l.clip.id) ?? l.clip
+        let live = (RenderStore.shared.clip(l.clip.id) ?? l.clip).animated(at: t)
         let h = CGFloat(CVPixelBufferGetHeight(pb))
         // Las transformaciones de vídeo usan origen arriba-izquierda; Core Image, abajo-izquierda.
         let flipSrc = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: h)

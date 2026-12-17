@@ -1,4 +1,4 @@
-name: Compilar ANK Studio (Mac)
+name: Compilar CreAnk-Te (Mac)
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
       - name: Subir instalador
         uses: actions/upload-artifact@v4
         with:
-          name: ANK-Studio-Mac
+          name: CreAnk-Te-Mac
           path: out/*.pkg
           retention-days: 30
       - name: Publicar en Releases (descarga directa)
@@ -36,5 +36,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete ultima --yes --cleanup-tag 2>/dev/null || true
-          gh release create ultima out/*.pkg --title "ANK Studio para Mac (ultima version)" \
+          gh release create ultima out/*.pkg --title "CreAnk-Te para Mac (ultima version)" \
             --notes "Compilacion automatica del $(date '+%d/%m/%Y %H:%M'). Descarga el .pkg y abrelo." --prerelease

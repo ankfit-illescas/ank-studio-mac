@@ -391,6 +391,89 @@ final class Project: ObservableObject {
         }
     }
 
+    // MARK: Parámetros y fotogramas clave
+
+    private var kfTolerance: Double { 0.5 / Double(max(1, settings.fps)) }
+
+    /// Cambia un parámetro; si está animado, crea o actualiza el fotograma clave en el cabezal.
+    func setParam(_ id: UUID, _ key: String, _ v: Double) {
+        let now = transport.time
+        let tol = kfTolerance
+        modifyClip(id) { c in
+            if var ks = c.keyframes[key], !ks.isEmpty {
+                let kt = c.kfTime(now)
+                if let i = ks.firstIndex(where: { abs($0.t - kt) < tol }) { ks[i].v = v } else {
+                    ks.append(Keyframe(t: kt, v: v))
+                    ks.sort { $0.t < $1.t }
+                }
+                c.keyframes[key] = ks
+            } else {
+                c.setBase(key, v)
+            }
+        }
+    }
+
+    /// Cronómetro: activa o quita la animación de un parámetro.
+    func toggleAnimation(_ id: UUID, _ key: String) {
+        let now = transport.time
+        modifyClip(id) { c in
+            let kt = c.kfTime(now)
+            if let ks = c.keyframes[key], !ks.isEmpty {
+                let cur = c.value(key, at: kt)
+                c.keyframes[key] = nil
+                c.setBase(key, cur)
+            } else {
+                c.keyframes[key] = [Keyframe(t: kt, v: c.baseValue(key))]
+            }
+        }
+    }
+
+    /// Diamante: añade un fotograma clave en el cabezal o borra el que haya.
+    func toggleKeyframeHere(_ id: UUID, _ key: String) {
+        let now = transport.time
+        let tol = kfTolerance
+        modifyClip(id) { c in
+            let kt = c.kfTime(now)
+            var ks = c.keyframes[key] ?? []
+            if let i = ks.firstIndex(where: { abs($0.t - kt) < tol }) {
+                let removed = ks.remove(at: i)
+                if ks.isEmpty { c.setBase(key, removed.v) }
+            } else {
+                ks.append(Keyframe(t: kt, v: c.value(key, at: kt)))
+                ks.sort { $0.t < $1.t }
+            }
+            c.keyframes[key] = ks.isEmpty ? nil : ks
+        }
+    }
+
+    func jumpKeyframe(_ c: Clip, _ key: String, _ dir: Int) {
+        guard let ks = c.keyframes[key], !ks.isEmpty else { return }
+        let kt = c.kfTime(transport.time)
+        let tol = kfTolerance
+        let target = dir > 0 ? ks.first(where: { $0.t > kt + tol }) : ks.last(where: { $0.t < kt - tol })
+        guard let k = target else { return }
+        player.pause()
+        seek(c.seqTime(k.t))
+    }
+
+    func removeEffect(_ clipID: UUID, _ effectID: UUID) {
+        modifyClip(clipID) { c in
+            c.effects.removeAll { $0.id == effectID }
+            let prefix = "fx.\(effectID.uuidString)."
+            for k in c.keyframes.keys where k.hasPrefix(prefix) { c.keyframes[k] = nil }
+        }
+    }
+
+    /// Clip que se mueve al arrastrar en el visor: el seleccionado o el de más arriba en el cabezal.
+    func monitorTarget() -> Clip? {
+        if let c = primaryClip, !c.isAudioOnly { return c }
+        let t = transport.time
+        guard let c = clips.filter({ !$0.isAudioOnly && $0.start <= t && t < $0.end })
+            .max(by: { $0.track < $1.track }) else { return nil }
+        selection = [c.id]
+        return c
+    }
+
     func addEffect(_ kind: EffectKind) {
         let targets = selectedClips.filter { !$0.isAudioOnly }
         guard !targets.isEmpty else {
@@ -778,7 +861,7 @@ final class Project: ObservableObject {
     func export(_ fmt: ExportFormat) {
         guard duration > 0 else { message = "La línea de tiempo está vacía."; return }
         let p = NSSavePanel()
-        p.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "ANK Studio") + "." + fmt.ext
+        p.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "CreAnk-Te") + "." + fmt.ext
         p.allowedContentTypes = [fmt == .prores ? .quickTimeMovie : .mpeg4Movie]
         guard p.runModal() == .OK, let url = p.url else { return }
         let built = CompositionBuilder.build(clips: clips, loaded: loaded, settings: settings,
