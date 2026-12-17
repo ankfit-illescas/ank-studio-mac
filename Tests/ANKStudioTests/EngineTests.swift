@@ -446,7 +446,8 @@ final class EngineTests: XCTestCase {
         var outer = Clip(mediaId: Clip.nestMediaID, track: 1, isAudioOnly: false, start: 0, inPoint: 0, outPoint: 7.5, linkedAudio: false)
         outer.children = [n]
         let bo = CompositionBuilder.build(clips: [outer], loaded: loaded, settings: st)
-        XCTAssertGreaterThan(Self.sample(try await Self.frame(bo, at: 5.2), 0.5, 0.5).0, 180)
+        let fo = try await Self.frame(bo, at: 5.2)
+        XCTAssertGreaterThan(Self.sample(fo, 0.5, 0.5).0, 180)
 
         // Guardar y abrir conserva el anidado
         let data = try JSONEncoder().encode(outer)
