@@ -202,7 +202,6 @@ enum StabAnalyzer {
                             let rp = (cy + yy) * w + cx
                             let rc = (oy + yy) * w + ox
                             for xx in -half...half { s += abs(P[rp + xx] - C[rc + xx]) }
-                            if !exhaustive && s > best { break }   // atajo (la unicidad solo se mide en modo completo)
                         }
                         sads[(j + search) * side + (i + search)] = s
                         if s < best { best = s; bi = i; bj = j }
