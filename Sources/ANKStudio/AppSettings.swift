@@ -108,8 +108,11 @@ final class AppPrefs: ObservableObject {
 
     /// El sonido del programa (monitor de vídeo) sale por el dispositivo elegido; vacío = el del sistema.
     func applyOutput() {
-        Project.shared.player.audioOutputDeviceUniqueID = outputDevice
-        Project.shared.sourcePlayer.audioOutputDeviceUniqueID = outputDevice
+        // Si el dispositivo guardado ya no existe (AirPods apagados…), se vuelve al del sistema
+        var uid = outputDevice
+        if let u = uid, !Self.outputDevices().contains(where: { $0.uid == u }) { uid = nil }
+        let players = [Project.shared.player, Project.shared.sourcePlayer]
+        for pl in players where pl.audioOutputDeviceUniqueID != uid { pl.audioOutputDeviceUniqueID = uid }
     }
 }
 

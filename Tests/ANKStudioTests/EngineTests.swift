@@ -1714,4 +1714,88 @@ final class EngineTests: XCTestCase {
             XCTAssertEqual(size, expect, "\(aspect.rawValue) \(rot)")
         }
     }
+
+    // MARK: Audio en la línea de tiempo
+
+    static func makeTone(_ url: URL, seconds: Double, aac: Bool) throws {
+        try? FileManager.default.removeItem(at: url)
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let settings: [String: Any] = aac
+            ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128000]
+            : fmt.settings
+        let f = try AVAudioFile(forWriting: url, settings: settings)
+        let n = AVAudioFrameCount(44100 * seconds)
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n)!
+        buf.frameLength = n
+        for c in 0..<2 { for i in 0..<Int(n) { buf.floatChannelData![c][i] = 0.5 * sin(Float(i) * 2 * .pi * 440 / 44100) } }
+        try f.write(from: buf)
+    }
+
+    static func rms(_ b: BuiltComp, from t0: Double, to t1: Double) throws -> Double {
+        let r = try AVAssetReader(asset: b.composition)
+        r.timeRange = CMTimeRange(start: CMTime(seconds: t0, preferredTimescale: 600), end: CMTime(seconds: t1, preferredTimescale: 600))
+        let o = AVAssetReaderAudioMixOutput(audioTracks: b.composition.tracks(withMediaType: .audio), audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false
+        ])
+        o.audioMix = b.audioMix
+        r.add(o)
+        r.startReading()
+        var sum = 0.0, n = 0
+        while let sb = o.copyNextSampleBuffer(), let bb = CMSampleBufferGetDataBuffer(sb) {
+            var len = 0; var ptr: UnsafeMutablePointer<Int8>?
+            CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr)
+            guard let ptr else { continue }
+            let f = UnsafeRawPointer(ptr).assumingMemoryBound(to: Float.self)
+            for i in 0..<(len / 4) { sum += Double(f[i] * f[i]); n += 1 }
+        }
+        return n > 0 ? (sum / Double(n)).squareRoot() : 0
+    }
+
+    @MainActor
+    func testAudioClipsAreHeard() async throws {
+        let dir = FileManager.default.temporaryDirectory
+        let wav = dir.appendingPathComponent("tono-\(UUID().uuidString).wav")
+        let m4a = dir.appendingPathComponent("tono-\(UUID().uuidString).m4a")
+        let mov = dir.appendingPathComponent("muda-\(UUID().uuidString).mov")
+        try EngineTests.makeTone(wav, seconds: 2, aac: false)
+        try EngineTests.makeTone(m4a, seconds: 2, aac: true)
+        try await EngineTests.makeVideo(mov, seconds: 4)
+        let (mw, lw) = try await MediaLoader.load(wav)
+        let (ma, la) = try await MediaLoader.load(m4a)
+        let (mv, lv) = try await MediaLoader.load(mov)
+        XCTAssertTrue(mw.hasAudio && !mw.hasVideo); XCTAssertTrue(ma.hasAudio)
+        let loaded = [mw.id: lw, ma.id: la, mv.id: lv]
+        let set = SeqSettings(width: 640, height: 360, fps: 30)
+        func clip(_ m: MediaItem, at t: Double, track: Int) -> Clip {
+            Clip(mediaId: m.id, track: track, isAudioOnly: !m.hasVideo, start: t, inPoint: 0, outPoint: m.duration,
+                 linkedAudio: m.hasVideo && m.hasAudio)
+        }
+        // Solo audio
+        let a1 = CompositionBuilder.build(clips: [clip(mw, at: 0, track: 0)], loaded: loaded, settings: set)
+        let r1 = try EngineTests.rms(a1, from: 0.2, to: 1.8)
+        XCTAssertGreaterThan(r1, 0.2, "WAV solo en A1 (rms \(r1))")
+        // Vídeo mudo + música en A1 y A2 (empieza en 1 s)
+        let b = CompositionBuilder.build(clips: [clip(mv, at: 0, track: 0), clip(ma, at: 1, track: 0), clip(mw, at: 1.5, track: 1)],
+                                         loaded: loaded, settings: set)
+        let r0 = try EngineTests.rms(b, from: 0.1, to: 0.9)
+        let r2 = try EngineTests.rms(b, from: 1.7, to: 2.8)
+        XCTAssertLessThan(r0, 0.01, "antes de la música, silencio")
+        XCTAssertGreaterThan(r2, 0.2, "música audible con vídeo (rms \(r2))")
+        // El reproductor queda listo para sonar
+        for built in [a1, b] {
+            let item = AVPlayerItem(asset: built.composition)
+            item.videoComposition = built.videoComposition
+            item.audioMix = built.audioMix
+            let pl = AVPlayer(playerItem: item)
+            var ok = false
+            for _ in 0..<100 {
+                if item.status == .readyToPlay { ok = true; break }
+                if item.status == .failed { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertTrue(ok, "el reproductor no se prepara: \(item.error?.localizedDescription ?? "sin error")")
+            _ = pl
+        }
+    }
 }
