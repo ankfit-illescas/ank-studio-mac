@@ -426,19 +426,51 @@ final class Prompter: ObservableObject {
     }
 
     func refreshDevices(autoPick: Bool) {
-        videoDevices = PrompterCapture.videoDevices()
+        let prefs = AppPrefs.shared
+        // Las cámaras desactivadas en Ajustes no se usan
+        videoDevices = PrompterCapture.videoDevices().filter { prefs.isEnabled($0) }
         audioDevices = PrompterCapture.audioDevices()
-        if autoPick {
-            // El iPhone (Cámara de Continuidad) tiene preferencia
-            if let iphone = videoDevices.first(where: { $0.deviceType == .continuityCamera }), videoID != iphone.uniqueID, !recording {
-                videoID = iphone.uniqueID
-                message = "iPhone conectado como cámara: \(iphone.localizedName)"
-            } else if videoID == nil || !videoDevices.contains(where: { $0.uniqueID == videoID }) {
-                videoID = videoDevices.first?.uniqueID
-            }
-            if audioID == nil || !audioDevices.contains(where: { $0.uniqueID == audioID }) {
-                // Micrófono del iPhone si está, si no el del Mac
-                audioID = (audioDevices.first { $0.localizedName.lowercased().contains("iphone") } ?? audioDevices.first)?.uniqueID
+        prefs.refresh()
+        guard autoPick, !recording else { return }
+        let want: String?
+        if let pc = prefs.preferredCamera, videoDevices.contains(where: { $0.uniqueID == pc }) {
+            want = pc
+        } else if let iphone = videoDevices.first(where: { $0.deviceType == .continuityCamera }) {
+            want = iphone.uniqueID                                  // el iPhone tiene preferencia
+        } else {
+            want = videoDevices.first?.uniqueID
+        }
+        if want != videoID {
+            videoID = want
+            if let d = videoDevices.first(where: { $0.uniqueID == want }) { message = "Cámara: \(d.localizedName)" }
+            else { message = "No hay ninguna cámara activada. Revísalo en Ajustes (⌘,)." }
+        }
+        let wantMic: String?
+        if let pm = prefs.preferredMic, audioDevices.contains(where: { $0.uniqueID == pm }) { wantMic = pm }
+        else if let cur = audioID, audioDevices.contains(where: { $0.uniqueID == cur }), prefs.preferredMic == nil { wantMic = cur }
+        else { wantMic = (audioDevices.first { $0.localizedName.lowercased().contains("iphone") } ?? audioDevices.first)?.uniqueID }
+        if wantMic != audioID { audioID = wantMic }
+    }
+
+    /// Los Ajustes han cambiado (cámara activada/desactivada, preferida, micrófono).
+    func prefsChanged() {
+        guard started else { return }
+        refreshDevices(autoPick: true)
+        if videoID == nil { capture.configure(video: nil, audio: nil, quality: quality, fps: fps, codec: codec) { _, _ in }; cameraReady = false }
+    }
+
+    /// Reconectar a mano: suelta la cámara y la vuelve a abrir.
+    func reconnect() {
+        guard started else { AppPrefs.shared.refresh(); return }
+        guard !recording else { message = "Para la grabación antes de reconectar."; return }
+        cameraReady = false
+        capture.stopSession()
+        videoID = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            MainActor.assumeIsolated {
+                self.refreshDevices(autoPick: true)
+                self.reconfigure()
+                if self.videoID == nil { self.message = "No aparece ninguna cámara. Mira los consejos en Ajustes (⌘,)." }
             }
         }
     }
@@ -1092,7 +1124,15 @@ struct PrompterWorkspace: View {
                             Text("Buscando cámara…").font(.title3.bold())
                             Text("Acerca el iPhone, bloquéalo y ponlo de lado sobre la pantalla (o conéctalo por cable).\nMac e iPhone con la misma cuenta de Apple, wifi y Bluetooth activados.")
                                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                            Button("Buscar de nuevo") { p.refreshDevices(autoPick: true) }
+                            HStack {
+                                Button("Buscar de nuevo") { p.reconnect() }
+                                if #available(macOS 14.0, *) {
+                                    SettingsLink { Text("Ajustes de cámara…") }
+                                }
+                            }
+                            if AVCaptureDevice.authorizationStatus(for: .video) == .denied {
+                                Button("La cámara está bloqueada: abrir Ajustes del Sistema") { AppPrefs.shared.openPrivacy("Privacy_Camera") }
+                            }
                         }
                         .padding(30)
                     }

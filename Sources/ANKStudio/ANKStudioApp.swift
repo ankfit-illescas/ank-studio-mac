@@ -71,6 +71,9 @@ struct ANKStudioApp: App {
                 Button("Ver toda la secuencia") { Project.shared.fit() }
             }
         }
+        Settings {
+            SettingsView().preferredColorScheme(.dark)
+        }
     }
 }
 
@@ -83,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Project.shared.installKeys()
         ImageStudio.shared.installKeys()
         Prompter.shared.installKeys()
+        AppPrefs.shared.applyOutput()
         showSplash()
     }
 
