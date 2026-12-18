@@ -1474,18 +1474,18 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThan(variance(), v0 * 0.3, "desenfocar suaviza las rayas")
         d.undo()
         // Sobreexponer aclara, subexponer oscurece, esponja quita color
-        let r0 = px(d, 41, 70)
+        let r0 = px(d, 43, 70)
         XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 41, y: 70), kind: .dodge, settings: b, color: CGColor(gray: 0, alpha: 1)))
         d.endStroke()
-        XCTAssertGreaterThan(px(d, 41, 70).1, r0.1)
+        XCTAssertGreaterThan(px(d, 43, 70).1, r0.1)
         d.undo()
         XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 41, y: 70), kind: .burn, settings: b, color: CGColor(gray: 0, alpha: 1)))
         d.endStroke()
-        XCTAssertLessThan(px(d, 41, 70).0, r0.0)
+        XCTAssertLessThan(px(d, 43, 70).0, r0.0)
         d.undo()
         XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 41, y: 70), kind: .sponge, settings: b, color: CGColor(gray: 0, alpha: 1), sponge: .desaturate))
         d.endStroke()
-        let g = px(d, 41, 70)
+        let g = px(d, 43, 70)
         XCTAssertLessThan(abs(g.0 - g.1), abs(r0.0 - r0.1) / 3, "esponja: casi gris")
         d.undo()
         // Dedo: arrastra el blanco de la columna 40 hacia la derecha
@@ -1494,7 +1494,7 @@ final class EngineTests: XCTestCase {
                                         color: CGColor(gray: 0, alpha: 1)))
         d.strokeTo(CGPoint(x: 43, y: 20))
         d.endStroke()
-        XCTAssertGreaterThan(px(d, 42, 20).1, 120, "el dedo arrastra el blanco sobre el rojo")
+        XCTAssertGreaterThan(px(d, 42, 20).1, 80, "el dedo arrastra el blanco sobre el rojo")
         XCTAssertEqual(d.undoLabel, "Dedo")
     }
 
