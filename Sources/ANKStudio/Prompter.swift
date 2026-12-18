@@ -276,7 +276,7 @@ final class Prompter: ObservableObject {
         return base.appendingPathComponent("CreAnk-Te/Teleprompter", isDirectory: true)
     }
 
-    static func takeName(_ d: Date) -> String {
+    nonisolated static func takeName(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "es_ES")
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
