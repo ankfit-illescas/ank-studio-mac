@@ -787,7 +787,7 @@ struct CameraPreview: View {
                         .position(x: shown.midX, y: shown.midY)
                     if aspect != .original {
                         Path { p in p.addRect(shown); p.addRect(cv) }
-                            .fill(Color.black.opacity(0.6), style: FillStyle(eoFill: true))
+                            .fill(Color.black, style: FillStyle(eoFill: true))
                         Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 1).frame(width: cv.width, height: cv.height).position(x: cv.midX, y: cv.midY)
                     }
                 }
@@ -914,9 +914,6 @@ struct PrompterExportSheet: View {
                 .pickerStyle(.radioGroup)
             Picker("Formato de imagen", selection: $aspect) { ForEach(PrompterAspect.allCases) { Text($0.name).tag($0) } }
             Picker("Giro", selection: $rotation) { Text("Sin girar").tag(0); Text("90° derecha").tag(90); Text("90° izquierda").tag(-90) }
-            if aspect != .original {
-                HStack { Text("Encuadre").font(.caption); Slider(value: $framing, in: -1...1) }
-            }
             if size != .zero {
                 let r = PrompterFrame.crop(CGRect(origin: .zero, size: rotation != 0 ? CGSize(width: size.height, height: size.width) : size),
                                            aspect: aspect, framing: framing)
@@ -939,7 +936,7 @@ struct PrompterExportSheet: View {
         .frame(width: 480)
         .onAppear {
             filter = p.filterName; strength = p.filterStrength
-            aspect = p.aspect; rotation = p.rotation; framing = p.framing
+            aspect = p.aspect; rotation = p.rotation; framing = 0
             Task {
                 let a = AVURLAsset(url: take.url)
                 if let t = try? await a.loadTracks(withMediaType: .video).first, let n = try? await t.load(.naturalSize) {
@@ -1088,7 +1085,7 @@ struct PrompterWorkspace: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 ZStack {
-                    CameraPreview(frames: p.preview, aspect: p.aspect, framing: p.framing)
+                    CameraPreview(frames: p.preview, aspect: p.aspect, framing: 0)
                     if !p.cameraReady {
                         VStack(spacing: 10) {
                             Image(systemName: "iphone.gen3.radiowaves.left.and.right").font(.system(size: 44, weight: .light))
@@ -1188,10 +1185,7 @@ struct PrompterWorkspace: View {
                 Text("FORMATO DE LA TOMA").font(.caption.bold()).foregroundStyle(.secondary)
                 Picker("", selection: $p.aspect) { ForEach(PrompterAspect.allCases) { Text($0.name).tag($0) } }.labelsHidden()
                 Picker("Giro", selection: $p.rotation) { Text("Sin girar").tag(0); Text("90° derecha").tag(90); Text("90° izquierda").tag(-90) }
-                if p.aspect != .original {
-                    HStack { Text("Encuadre").font(.caption); Slider(value: $p.framing, in: -1...1) }
-                }
-                Text("La cámara graba la imagen completa y el formato se aplica al exportar (puedes cambiarlo después). Si pones el iPhone en vertical, usa «Giro».")
+                Text("Colócate en la zona central iluminada: es exactamente lo que saldrá. La cámara graba la imagen completa y el formato se aplica al exportar, siempre centrado. Si pones el iPhone en vertical, usa «Giro».")
                     .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
                 Text("CÁMARA Y SONIDO").font(.caption.bold()).foregroundStyle(.secondary)
