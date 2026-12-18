@@ -1670,4 +1670,24 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(sc.chunk(at: 0, size: 4), 0..<4)
         XCTAssertTrue(Prompter.takeName(Date(timeIntervalSince1970: 0)).hasPrefix("Toma 1970-01-01"))
     }
+
+    func testPrompterExportWithFilter() async throws {
+        let src = FileManager.default.temporaryDirectory.appendingPathComponent("toma-\(UUID().uuidString).mov")
+        try await EngineTests.makeVideo(src, w: 640, h: 360, seconds: 1, fps: 30, top: (180, 120, 90))
+        for (fmt, filter) in [(ExportFormat.h264, "ANKFIT Acero"), (ExportFormat.prores, "Neutro")] {
+            let out = FileManager.default.temporaryDirectory.appendingPathComponent("exp-\(UUID().uuidString).\(fmt.ext)")
+            let err: String? = await withCheckedContinuation { c in
+                DispatchQueue.main.async {
+                    PrompterExporter.export(take: src, to: out, format: fmt, filter: filter, strength: 1, progress: { _ in }) { c.resume(returning: $0) }
+                }
+            }
+            XCTAssertNil(err, "\(fmt.rawValue): \(err ?? "")")
+            let a = AVURLAsset(url: out)
+            let d = try await a.load(.duration)
+            XCTAssertEqual(d.seconds, 1, accuracy: 0.1)
+            let tr = try await a.loadTracks(withMediaType: .video)
+            let size = try await tr.first!.load(.naturalSize)
+            XCTAssertEqual(size.width, 640)
+        }
+    }
 }

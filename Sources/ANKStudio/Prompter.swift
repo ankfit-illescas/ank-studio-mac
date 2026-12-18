@@ -75,13 +75,18 @@ struct PrompterScript {
 
 // MARK: - Captura (iPhone por Cámara de Continuidad o cámara del Mac)
 
-final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureAudioDataOutputSampleBufferDelegate,
+                             AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     private let movie = AVCaptureMovieFileOutput()
     private let audioData = AVCaptureAudioDataOutput()
+    private let videoData = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "creankte.prompter.capture")
     private let audioQueue = DispatchQueue(label: "creankte.prompter.audio")
+    private let videoQueue = DispatchQueue(label: "creankte.prompter.preview")
     var onAudio: ((CMSampleBuffer) -> Void)?
+    /// Fotograma reducido para la vista previa (con o sin filtro).
+    var onFrame: ((CIImage) -> Void)?
     var onFinish: ((URL, Error?) -> Void)?
     private var videoInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
@@ -96,9 +101,12 @@ final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVC
         AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
     }
 
-    func configure(video: AVCaptureDevice?, audio: AVCaptureDevice?, quality: PrompterQuality, completion: @escaping (String?) -> Void) {
+    func configure(video: AVCaptureDevice?, audio: AVCaptureDevice?, quality: PrompterQuality, fps: Int, codec: PrompterCodec,
+                   completion: @escaping (String?, String) -> Void) {
         queue.async {
             var err: String?
+            var info = ""
+
             self.session.beginConfiguration()
             if let v = self.videoInput { self.session.removeInput(v); self.videoInput = nil }
             if let a = self.audioInput { self.session.removeInput(a); self.audioInput = nil }
@@ -119,13 +127,60 @@ final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVC
                 self.session.addOutput(self.audioData)
                 self.audioData.setSampleBufferDelegate(self, queue: self.audioQueue)
             }
-            for p in quality.presets where self.session.canSetSessionPreset(p) { self.session.sessionPreset = p; break }
+            if !self.session.outputs.contains(self.videoData), self.session.canAddOutput(self.videoData) {
+                // Vista previa ligera (1280 px): la grabación va aparte y a calidad completa
+                self.videoData.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                                kCVPixelBufferWidthKey as String: 1280, kCVPixelBufferHeightKey as String: 720]
+                self.videoData.alwaysDiscardsLateVideoFrames = true
+                self.session.addOutput(self.videoData)
+                self.videoData.setSampleBufferDelegate(self, queue: self.videoQueue)
+            }
+            if quality == .max, let video, let f = PrompterCapture.bestFormat(video, fps: fps) {
+                // Calidad máxima: el mejor formato que ofrezca la cámara (resolución y fotogramas)
+                self.session.sessionPreset = .inputPriority
+                do {
+                    try video.lockForConfiguration()
+                    video.activeFormat = f
+                    let d = CMTime(value: 1, timescale: CMTimeScale(fps))
+                    if f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate }) {
+                        video.activeVideoMinFrameDuration = d
+                        video.activeVideoMaxFrameDuration = d
+                    }
+                    video.unlockForConfiguration()
+                } catch { err = "No se pudo ajustar la cámara: \(error.localizedDescription)" }
+            } else {
+                for p in quality.presets where self.session.canSetSessionPreset(p) { self.session.sessionPreset = p; break }
+            }
             if let c = self.movie.connection(with: .video) {
-                self.movie.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.hevc], for: c)
+                self.movie.setOutputSettings([AVVideoCodecKey: codec.type], for: c)
+            }
+            if let video {
+                let dims = CMVideoFormatDescriptionGetDimensions(video.activeFormat.formatDescription)
+                let rate = video.activeVideoMinFrameDuration.seconds > 0 ? Int((1 / video.activeVideoMinFrameDuration.seconds).rounded()) : fps
+                info = "\(dims.width)×\(dims.height) · \(rate) fps · \(codec.short)"
             }
             self.session.commitConfiguration()
             if !self.session.isRunning { self.session.startRunning() }
-            DispatchQueue.main.async { completion(err) }
+            DispatchQueue.main.async { completion(err, info) }
+        }
+    }
+
+    /// Formato con más resolución que admita los fotogramas pedidos.
+    static func bestFormat(_ d: AVCaptureDevice, fps: Int) -> AVCaptureDevice.Format? {
+        func px(_ f: AVCaptureDevice.Format) -> Int {
+            let dm = CMVideoFormatDescriptionGetDimensions(f.formatDescription); return Int(dm.width) * Int(dm.height)
+        }
+        func ok(_ f: AVCaptureDevice.Format) -> Bool {
+            f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate }
+        }
+        return d.formats.filter(ok).max { px($0) < px($1) } ?? d.formats.max { px($0) < px($1) }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === videoData {
+            if let pb = CMSampleBufferGetImageBuffer(sampleBuffer) { onFrame?(CIImage(cvPixelBuffer: pb)) }
+        } else {
+            onAudio?(sampleBuffer)
         }
     }
 
@@ -139,9 +194,14 @@ final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVC
         DispatchQueue.main.async { self.onFinish?(url, error) }
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        onAudio?(sampleBuffer)
-    }
+}
+
+enum PrompterCodec: String, CaseIterable, Identifiable {
+    case hevc, prores
+    var id: String { rawValue }
+    var name: String { self == .hevc ? "HEVC (alta calidad, archivos medianos)" : "ProRes 422 HQ (cine, archivos muy grandes)" }
+    var short: String { self == .hevc ? "HEVC" : "ProRes 422 HQ" }
+    var type: AVVideoCodecType { self == .hevc ? .hevc : .proRes422HQ }
 }
 
 enum PrompterQuality: String, CaseIterable, Identifiable {
@@ -244,8 +304,22 @@ final class Prompter: ObservableObject {
     @Published var followVoice = true
     @Published var gazeMode = false
     @Published var countdownSeconds = 3
-    @Published var autoSend = true
     @Published var quality: PrompterQuality = .max
+    @Published var fps = 30
+    @Published var codec: PrompterCodec = .hevc
+    @Published var formatInfo = ""
+    @Published var mirrorPreview = true
+    // Filtro (recetas de Color Studio): se ve en directo y se aplica al exportar; la toma se graba limpia
+    @Published var filterName = "Neutro"
+    @Published var filterStrength = 1.0
+    let preview = PreviewFrames()
+    @Published var exportTake: PrompterTake?
+    // Arco de luz alrededor de la pantalla
+    @Published var lightOn = false { didSet { LightRing.shared.update(self) } }
+    @Published var lightRound = false { didSet { LightRing.shared.update(self) } }
+    @Published var lightIntensity = 0.85 { didSet { LightRing.shared.update(self) } }
+    @Published var lightWidth = 110.0 { didSet { LightRing.shared.update(self) } }
+    @Published var lightWarmth = 0.5 { didSet { LightRing.shared.update(self) } }
     @Published var showPanel = true { didSet { showPanel ? openPanel() : closePanel() } }
 
     @Published var state: State = .idle
@@ -303,6 +377,23 @@ final class Prompter: ObservableObject {
             capture.onFinish = { [weak self] url, err in MainActor.assumeIsolated { self?.finished(url, err) } }
             let v = voice
             capture.onAudio = { sb in v.append(sb) }
+            let busy = PreviewGate()
+            capture.onFrame = { [weak self] img in
+                guard busy.enter() else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        defer { busy.leave() }
+                        guard let self else { return }
+                        var out = img
+                        if self.filterName != "Neutro" {
+                            let (cfg, _) = ColorStudioConfig.recipe(self.filterName)
+                            out = ColorStudio.render(img, ext: img.extent, config: cfg, t: 0, strength: self.filterStrength, creative: 1)
+                        }
+                        if self.mirrorPreview { out = out.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -img.extent.width, y: 0)) }
+                        self.preview.image = ANKCompositor.ciContext.createCGImage(out, from: img.extent)
+                    }
+                }
+            }
             voice.onWords = { [weak self] w in MainActor.assumeIsolated { self?.heard(w) } }
             loadTakes()
         }
@@ -323,8 +414,10 @@ final class Prompter: ObservableObject {
     func disappear() {
         if recording { stop() }
         closePanel()
+        if lightOn { lightOn = false }
         capture.stopSession()
         cameraReady = false
+        preview.image = nil
     }
 
     func refreshDevices(autoPick: Bool) {
@@ -348,9 +441,10 @@ final class Prompter: ObservableObject {
     private func reconfigure() {
         guard started, !recording else { return }
         let v = videoDevices.first { $0.uniqueID == videoID }, a = audioDevices.first { $0.uniqueID == audioID }
-        capture.configure(video: v, audio: a, quality: quality) { [weak self] err in
+        capture.configure(video: v, audio: a, quality: quality, fps: fps, codec: codec) { [weak self] err, info in
             MainActor.assumeIsolated {
-                self?.cameraReady = v != nil && err == nil
+                self?.cameraReady = v != nil
+                self?.formatInfo = info
                 if let err { self?.message = err }
             }
         }
@@ -465,30 +559,8 @@ final class Prompter: ObservableObject {
             message = "La grabación falló: \(err.localizedDescription)"
             return
         }
-        var t = PrompterTake(url: url, date: Date())
-        if autoSend { send(&t) }
-        takes.insert(t, at: 0)
-        message = autoSend ? "Toma guardada y enviada a Vídeo: \(url.lastPathComponent)" : "Toma guardada: \(url.lastPathComponent)"
-    }
-
-    private func send(_ t: inout PrompterTake) {
-        let url = t.url
-        t.sent = true
-        Task { @MainActor in
-            let p = Project.shared
-            if let item = await p.importOne(url) {
-                let end = p.clips.map(\.end).max() ?? 0
-                p.place(item, at: end, track: 0)
-            }
-        }
-    }
-
-    func sendTake(_ id: UUID) {
-        guard let i = takes.firstIndex(where: { $0.id == id }) else { return }
-        var t = takes[i]
-        send(&t)
-        takes[i] = t
-        message = "Enviada a Vídeo: \(t.url.lastPathComponent)"
+        takes.insert(PrompterTake(url: url, date: Date()), at: 0)
+        message = "Toma guardada: \(url.lastPathComponent). Pulsa «Exportar» para sacarla con el filtro y la calidad que quieras."
     }
 
     func loadTakes() {
@@ -527,7 +599,8 @@ final class Prompter: ObservableObject {
         let screen = NSApp.mainWindow?.screen ?? NSScreen.main
         guard let vf = screen?.visibleFrame else { return }
         let w = vf.width * columnWidth, h = vf.height * panelHeight
-        p.setFrame(NSRect(x: vf.midX - w / 2, y: vf.maxY - h, width: w, height: h), display: true)
+        let top = lightOn ? vf.maxY - max(0, lightWidth - (screen!.frame.maxY - vf.maxY)) : vf.maxY
+        p.setFrame(NSRect(x: vf.midX - w / 2, y: top - h, width: w, height: h), display: true)
     }
 
     // MARK: Teclado
@@ -708,23 +781,195 @@ func timeString(_ t: TimeInterval) -> String {
     return String(format: "%02d:%02d", s / 60, s % 60)
 }
 
-// MARK: - Vista previa de la cámara
+// MARK: - Vista previa de la cámara (con filtro en directo)
 
-struct CameraPreview: NSViewRepresentable {
-    let session: AVCaptureSession
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView()
-        v.wantsLayer = true
-        let l = AVCaptureVideoPreviewLayer(session: session)
-        l.videoGravity = .resizeAspect
-        l.frame = v.bounds
-        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        v.layer = CALayer()
-        v.layer?.backgroundColor = NSColor.black.cgColor
-        v.layer?.addSublayer(l)
-        return v
+final class PreviewGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false
+    func enter() -> Bool { lock.lock(); defer { lock.unlock() }; if busy { return false }; busy = true; return true }
+    func leave() { lock.lock(); busy = false; lock.unlock() }
+}
+
+@MainActor
+final class PreviewFrames: ObservableObject {
+    @Published var image: CGImage?
+}
+
+struct CameraPreview: View {
+    @ObservedObject var frames: PreviewFrames
+    var body: some View {
+        if let img = frames.image {
+            Image(decorative: img, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+        } else {
+            Color.black
+        }
     }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+// MARK: - Exportar una toma (mismo motor y calidades que la pestaña Vídeo)
+
+enum PrompterExporter {
+    static func export(take url: URL, to out: URL, format: ExportFormat, filter: String, strength: Double,
+                       progress: @escaping (Double) -> Void, done: @escaping (String?) -> Void) {
+        let asset = AVURLAsset(url: url)
+        guard let s = AVAssetExportSession(asset: asset, presetName: format.preset) else {
+            done("Este Mac no admite ese formato de exportación."); return
+        }
+        try? FileManager.default.removeItem(at: out)
+        s.outputURL = out
+        s.outputFileType = format.fileType
+        s.shouldOptimizeForNetworkUse = format != .prores
+        if filter != "Neutro" {
+            let (cfg, _) = ColorStudioConfig.recipe(filter)
+            s.videoComposition = AVMutableVideoComposition(asset: asset) { req in
+                let img = req.sourceImage.clampedToExtent()
+                let r = ColorStudio.render(img, ext: req.sourceImage.extent, config: cfg, t: req.compositionTime.seconds,
+                                           strength: strength, creative: 1).cropped(to: req.sourceImage.extent)
+                req.finish(with: r, context: ANKCompositor.ciContext)
+            }
+        }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in progress(Double(s.progress)) }
+        s.exportAsynchronously {
+            DispatchQueue.main.async {
+                timer.invalidate()
+                switch s.status {
+                case .completed: done(nil)
+                case .cancelled: done("Exportación cancelada.")
+                default: done(s.error?.localizedDescription ?? "error desconocido")
+                }
+            }
+        }
+    }
+}
+
+struct PrompterExportSheet: View {
+    @ObservedObject var p: Prompter
+    let take: PrompterTake
+    @State private var fmt: ExportFormat = .h264
+    @State private var filter = "Neutro"
+    @State private var strength = 1.0
+    @State private var progress: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Exportar toma").font(.title2.bold())
+            Text(take.url.deletingPathExtension().lastPathComponent).foregroundStyle(.secondary)
+            Picker("Formato", selection: $fmt) { ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0) } }
+                .pickerStyle(.radioGroup)
+            Picker("Filtro", selection: $filter) { ForEach(ColorStudioConfig.recipeNames, id: \.self) { Text($0).tag($0) } }
+            if filter != "Neutro" {
+                HStack { Text("Intensidad"); Slider(value: $strength, in: 0...1); Text("\(Int(strength * 100)) %").monospacedDigit().frame(width: 44) }
+            }
+            Text("Mismo motor y calidad que «Exportar vídeo»: codificador por hardware del Mac, a la resolución completa de la toma.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let progress { ProgressView(value: progress) }
+            HStack {
+                Spacer()
+                Button("Cancelar") { p.exportTake = nil }.disabled(progress != nil)
+                Button("Exportar…") { run() }.keyboardShortcut(.defaultAction).disabled(progress != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .onAppear { filter = p.filterName; strength = p.filterStrength }
+    }
+
+    private func run() {
+        let sp = NSSavePanel()
+        sp.nameFieldStringValue = take.url.deletingPathExtension().lastPathComponent + "." + fmt.ext
+        sp.allowedContentTypes = [fmt == .prores ? .quickTimeMovie : .mpeg4Movie]
+        guard sp.runModal() == .OK, let out = sp.url else { return }
+        progress = 0
+        PrompterExporter.export(take: take.url, to: out, format: fmt, filter: filter, strength: strength,
+                                progress: { v in DispatchQueue.main.async { progress = v } }) { err in
+            progress = nil
+            if let err { p.message = "No se pudo exportar: \(err)" } else {
+                p.message = "Exportado: \(out.lastPathComponent). Ya puedes importarlo en Vídeo."
+                NSWorkspace.shared.activateFileViewerSelecting([out])
+                p.exportTake = nil
+            }
+        }
+    }
+}
+
+// MARK: - Arco de luz alrededor de la pantalla (ilumina la cara)
+
+@MainActor
+final class LightRing {
+    static let shared = LightRing()
+    private var window: NSWindow?
+    private var savedFrame: NSRect?
+    private let model = LightModel()
+
+    func update(_ p: Prompter) {
+        model.round = p.lightRound
+        model.intensity = p.lightIntensity
+        model.width = p.lightWidth
+        model.warmth = p.lightWarmth
+        guard let main = NSApp.windows.first(where: { $0.isVisible && $0.styleMask.contains(.titled) && !($0 is NSPanel) }),
+              let screen = main.screen ?? NSScreen.main else { return }
+        if p.lightOn {
+            if window == nil {
+                let w = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                w.isOpaque = false
+                w.backgroundColor = .clear
+                w.ignoresMouseEvents = true
+                w.level = .floating
+                w.hasShadow = false
+                w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+                w.contentView = NSHostingView(rootView: LightRingView(m: model))
+                window = w
+            }
+            window?.setFrame(screen.frame, display: true)
+            window?.orderFrontRegardless()
+            // El programa se hace más pequeño para quedar dentro del arco
+            if !main.styleMask.contains(.fullScreen) {
+                if savedFrame == nil { savedFrame = main.frame }
+                let vf = screen.visibleFrame, sf = screen.frame
+                let b = CGFloat(p.lightWidth)
+                let topInset = max(0, b - (sf.maxY - vf.maxY))
+                let r = NSRect(x: max(vf.minX, sf.minX + b), y: max(vf.minY, sf.minY + b),
+                               width: min(vf.maxX, sf.maxX - b) - max(vf.minX, sf.minX + b),
+                               height: (vf.maxY - topInset) - max(vf.minY, sf.minY + b))
+                if r.width > 600 && r.height > 400 && main.frame != r { main.setFrame(r, display: true, animate: false) }
+            }
+            p.placePanel()
+        } else {
+            window?.orderOut(nil)
+            if let f = savedFrame { main.setFrame(f, display: true, animate: true); savedFrame = nil }
+            p.placePanel()
+        }
+    }
+}
+
+@MainActor
+final class LightModel: ObservableObject {
+    @Published var round = false
+    @Published var intensity = 0.85
+    @Published var width = 110.0
+    @Published var warmth = 0.5
+}
+
+struct LightRingView: View {
+    @ObservedObject var m: LightModel
+    var body: some View {
+        GeometryReader { g in
+            let w = CGFloat(m.width)
+            // Cálida (vela) ← neutra → fría (luz de día)
+            let k = m.warmth
+            let tint = k < 0.5
+                ? Color(red: 1, green: 1 - 0.12 * (0.5 - k) * 2, blue: 1 - 0.3 * (0.5 - k) * 2)
+                : Color(red: 1 - 0.15 * (k - 0.5) * 2, green: 1 - 0.06 * (k - 0.5) * 2, blue: 1)
+            let shape = RoundedRectangle(cornerRadius: m.round ? min(g.size.width, g.size.height) / 2 : 8, style: .continuous)
+            shape
+                .strokeBorder(tint, lineWidth: w)
+                .blur(radius: w * 0.08)
+                .opacity(m.intensity)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.9 * m.intensity), lineWidth: w * 0.45).blur(radius: w * 0.05))
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
 }
 
 // MARK: - Pestaña Teleprompter
@@ -737,7 +982,7 @@ struct PrompterWorkspace: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 ZStack {
-                    CameraPreview(session: p.capture.session)
+                    CameraPreview(frames: p.preview)
                     if !p.cameraReady {
                         VStack(spacing: 10) {
                             Image(systemName: "iphone.gen3.radiowaves.left.and.right").font(.system(size: 44, weight: .light))
@@ -758,7 +1003,7 @@ struct PrompterWorkspace: View {
                                     .padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Color.black.opacity(0.6)))
                             }
                             Spacer()
-                            Label(p.deviceName, systemImage: p.usingIPhone ? "iphone" : "web.camera")
+                            Label(p.deviceName + (p.formatInfo.isEmpty ? "" : " · " + p.formatInfo), systemImage: p.usingIPhone ? "iphone" : "web.camera")
                                 .font(.caption).padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Color.black.opacity(0.6)))
                         }
                         Spacer()
@@ -774,6 +1019,7 @@ struct PrompterWorkspace: View {
         }
         .onAppear { p.appear() }
         .onDisappear { p.disappear() }
+        .sheet(item: $p.exportTake) { t in PrompterExportSheet(p: p, take: t) }
     }
 
     private var controls: some View {
@@ -850,20 +1096,52 @@ struct PrompterWorkspace: View {
                 Picker("Calidad", selection: $p.quality) { ForEach(PrompterQuality.allCases) { Text($0.name).tag($0) } }
                     .onChange(of: p.quality) { _, _ in p.applyQuality() }
                     .disabled(p.recording)
-                Toggle("Al parar, enviar la toma a Vídeo", isOn: $p.autoSend)
+                Picker("Fotogramas", selection: $p.fps) {
+                    Text("24 (cine)").tag(24); Text("25").tag(25); Text("30").tag(30); Text("60 (cámara lenta suave)").tag(60)
+                }
+                .onChange(of: p.fps) { _, _ in p.applyQuality() }
+                .disabled(p.recording)
+                Picker("Códec", selection: $p.codec) { ForEach(PrompterCodec.allCases) { Text($0.name).tag($0) } }
+                    .onChange(of: p.codec) { _, _ in p.applyQuality() }
+                    .disabled(p.recording)
+                if !p.formatInfo.isEmpty { Text("Grabando a: " + p.formatInfo).font(.caption).foregroundStyle(.secondary) }
+                Toggle("Ver la imagen como espejo", isOn: $p.mirrorPreview)
+                    .help("Solo la vista previa: la toma se graba sin invertir")
+                Button("Efectos de vídeo del sistema (luz de estudio, retrato…)") {
+                    AVCaptureDevice.showSystemUserInterface(.videoEffects)
+                }
+                .font(.caption)
+
+                Text("FILTRO").font(.caption.bold()).foregroundStyle(.secondary)
+                Picker("", selection: $p.filterName) { ForEach(ColorStudioConfig.recipeNames, id: \.self) { Text($0).tag($0) } }
+                    .labelsHidden()
+                if p.filterName != "Neutro" {
+                    HStack { Text("Intensidad").font(.caption); Slider(value: $p.filterStrength, in: 0...1) }
+                }
+                Text("Se ve en directo. La toma se graba limpia y el filtro se aplica al exportar, así puedes cambiarlo después.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+                Text("ARCO DE LUZ").font(.caption.bold()).foregroundStyle(.secondary)
+                Toggle("Encender luz alrededor de la pantalla", isOn: $p.lightOn)
+                Picker("", selection: $p.lightRound) { Text("Cuadrado").tag(false); Text("Circular").tag(true) }
+                    .pickerStyle(.segmented).labelsHidden()
+                HStack { Text("Intensidad").font(.caption); Slider(value: $p.lightIntensity, in: 0.2...1) }
+                HStack { Text("Grosor").font(.caption); Slider(value: $p.lightWidth, in: 40...260) }
+                HStack { Text("Cálida").font(.caption2); Slider(value: $p.lightWarmth, in: 0...1); Text("Fría").font(.caption2) }
+                Text("Sube el brillo de la pantalla al máximo para que ilumine más. El programa se encoge para quedar dentro del arco.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
                 Text("TOMAS").font(.caption.bold()).foregroundStyle(.secondary)
                 if p.takes.isEmpty { Text("Todavía no hay tomas.").font(.caption).foregroundStyle(.secondary) }
                 ForEach(p.takes) { t in
                     HStack {
-                        Image(systemName: t.sent ? "checkmark.circle.fill" : "film").foregroundStyle(t.sent ? .green : .secondary)
+                        Image(systemName: "film").foregroundStyle(.secondary)
                         Text(t.url.deletingPathExtension().lastPathComponent).font(.caption).lineLimit(1)
                         Spacer()
-                        Button { p.sendTake(t.id) } label: { Image(systemName: "arrow.right.square") }.buttonStyle(.plain).help("Enviar a Vídeo")
+                        Button("Exportar…") { p.exportTake = t }.font(.caption).disabled(p.state != .idle)
                         Button { p.reveal(t) } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("Mostrar en el Finder")
                     }
                 }
-                Button("Ir a Vídeo") { Project.shared.workspace = .video }
                 Text("Atajos: R grabar · espacio pausa · Esc parar · ↑↓ velocidad · ⌘+ ⌘− letra · ←→ frase anterior/siguiente")
                     .font(.caption2).foregroundStyle(.secondary)
             }
