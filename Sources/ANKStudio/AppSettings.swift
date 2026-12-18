@@ -161,11 +161,12 @@ struct SettingsView: View {
                     }
                 }
                 HStack {
-                    Button { a.reconnect() } label: { Label("Buscar de nuevo / reconectar", systemImage: "arrow.clockwise") }
+                    Button { a.reconnect(); p.searchIPhone() } label: { Label("Buscar de nuevo / reconectar", systemImage: "arrow.clockwise") }
+                    if p.searching { ProgressView().controlSize(.small); Text("Buscando el iPhone…").font(.caption) }
                     Spacer()
                     Button("Efectos de vídeo del sistema…") { AVCaptureDevice.showSystemUserInterface(.videoEffects) }
                 }
-                Text("¿Rechazaste el iPhone o pulsaste «Desconectar» en él? Bloquéalo y desbloquéalo, acércalo al Mac y pulsa «Buscar de nuevo». Si no aparece, revisa en el iPhone Ajustes › General › AirPlay y Continuidad › Cámara de Continuidad (activada), y que Mac e iPhone tengan la misma cuenta de Apple, wifi y Bluetooth.")
+                Text("¿Desconectaste el iPhone? Pulsa «Buscar de nuevo», bloquea el iPhone y déjalo quieto en horizontal cerca del Mac (o conéctalo por cable): en unos segundos aparece. Si no aparece, revisa en el iPhone Ajustes › General › AirPlay y Continuidad › Cámara de Continuidad (activada), y que Mac e iPhone tengan la misma cuenta de Apple, wifi y Bluetooth.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Micrófono (entrada de sonido)") {

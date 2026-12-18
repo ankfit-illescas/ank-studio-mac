@@ -91,9 +91,12 @@ final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVC
     private var videoInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
 
+    /// Búsqueda permanente: mientras existe, el Mac sigue buscando el iPhone cerca (Cámara de Continuidad).
+    static let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera, .builtInWideAngleCamera, .external],
+                                                            mediaType: .video, position: .unspecified)
+
     static func videoDevices() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera, .builtInWideAngleCamera, .external],
-                                         mediaType: .video, position: .unspecified).devices
+        discovery.devices
             .sorted { a, b in (a.deviceType == .continuityCamera ? 0 : 1) < (b.deviceType == .continuityCamera ? 0 : 1) }
     }
 
@@ -339,6 +342,9 @@ final class Prompter: ObservableObject {
     @Published var audioID: String? { didSet { if oldValue != audioID { reconfigure() } } }
     @Published var takes: [PrompterTake] = []
     @Published var cameraReady = false
+    @Published var searching = false
+    private var devicesKVO: NSKeyValueObservation?
+    private var searchTimer: Timer?
 
     let capture = PrompterCapture()
     private let voice = VoiceFollower()
@@ -379,6 +385,10 @@ final class Prompter: ObservableObject {
             observers.append(nc.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refreshDevices(autoPick: true) }
             })
+            // Avisa en cuanto el iPhone aparece o desaparece
+            devicesKVO = PrompterCapture.discovery.observe(\.devices, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.devicesChanged() } }
+            }
             capture.onFinish = { [weak self] url, err in MainActor.assumeIsolated { self?.finished(url, err) } }
             let v = voice
             capture.onAudio = { sb in v.append(sb) }
@@ -452,6 +462,37 @@ final class Prompter: ObservableObject {
         if wantMic != audioID { audioID = wantMic }
     }
 
+    private func devicesChanged() {
+        let before = videoID
+        refreshDevices(autoPick: true)
+        if videoID != before || !cameraReady { reconfigure() }
+        if searching, videoDevices.contains(where: { $0.deviceType == .continuityCamera }) {
+            searching = false
+            searchTimer?.invalidate()
+        }
+    }
+
+    /// Busca el iPhone durante un rato (tarda unos segundos en anunciarse sin cables).
+    func searchIPhone() {
+        searching = true
+        searchTimer?.invalidate()
+        var n = 0
+        searchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { t.invalidate(); return }
+                n += 1
+                self.devicesChanged()
+                if n >= 15 || !self.searching {
+                    t.invalidate()
+                    if self.searching {
+                        self.searching = false
+                        self.message = "No aparece el iPhone. Bloquéalo, déjalo quieto en horizontal cerca del Mac y vuelve a buscar (o conéctalo por cable)."
+                    }
+                }
+            }
+        }
+    }
+
     /// Los Ajustes han cambiado (cámara activada/desactivada, preferida, micrófono).
     func prefsChanged() {
         guard started else { return }
@@ -470,7 +511,7 @@ final class Prompter: ObservableObject {
             MainActor.assumeIsolated {
                 self.refreshDevices(autoPick: true)
                 self.reconfigure()
-                if self.videoID == nil { self.message = "No aparece ninguna cámara. Mira los consejos en Ajustes (⌘,)." }
+                if !self.videoDevices.contains(where: { $0.deviceType == .continuityCamera }) { self.searchIPhone() }
             }
         }
     }
@@ -1121,7 +1162,8 @@ struct PrompterWorkspace: View {
                     if !p.cameraReady {
                         VStack(spacing: 10) {
                             Image(systemName: "iphone.gen3.radiowaves.left.and.right").font(.system(size: 44, weight: .light))
-                            Text("Buscando cámara…").font(.title3.bold())
+                            Text(p.searching ? "Buscando el iPhone…" : "Buscando cámara…").font(.title3.bold())
+                            if p.searching { ProgressView().controlSize(.small) }
                             Text("Acerca el iPhone, bloquéalo y ponlo de lado sobre la pantalla (o conéctalo por cable).\nMac e iPhone con la misma cuenta de Apple, wifi y Bluetooth activados.")
                                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
                             HStack {
