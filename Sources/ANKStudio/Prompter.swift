@@ -120,7 +120,7 @@ final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVC
                 self.audioData.setSampleBufferDelegate(self, queue: self.audioQueue)
             }
             for p in quality.presets where self.session.canSetSessionPreset(p) { self.session.sessionPreset = p; break }
-            if let c = self.movie.connection(with: .video), self.movie.availableVideoCodecTypes.contains(.hevc) {
+            if let c = self.movie.connection(with: .video) {
                 self.movie.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.hevc], for: c)
             }
             self.session.commitConfiguration()
