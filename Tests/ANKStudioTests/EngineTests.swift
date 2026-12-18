@@ -1645,4 +1645,29 @@ final class EngineTests: XCTestCase {
             throw XCTSkip("Vision no disponible en esta máquina: \(error.localizedDescription)")
         }
     }
+
+    // MARK: Teleprompter
+
+    func testPrompterFollowsVoice() {
+        let sc = PrompterScript("Hola, soy Mariano y hoy os enseño la sentadilla búlgara. Es un ejercicio de pierna muy completo. ¡Vamos allá!")
+        XCTAssertEqual(sc.words.count, 19)
+        XCTAssertEqual(PrompterScript.normalize("búlgara."), "bulgara")
+        // Voz normal: avanza
+        XCTAssertEqual(sc.align(recognized: ["hola", "soy", "Mariano"], cursor: 0), 3)
+        XCTAssertEqual(sc.align(recognized: ["hola", "soy", "Mariano", "y", "hoy", "os", "enseño"], cursor: 3), 7)
+        // Sin tildes ni mayúsculas del reconocedor
+        XCTAssertEqual(sc.align(recognized: ["la", "sentadilla", "bulgara"], cursor: 7), 10)
+        // Se salta una frase: la encuentra
+        XCTAssertEqual(sc.align(recognized: ["vamos", "alla"], cursor: 10), 19)
+        // Ruido o palabras sueltas cortas: no se mueve
+        XCTAssertNil(sc.align(recognized: ["eh"], cursor: 5))
+        XCTAssertNil(sc.align(recognized: ["perro", "gato", "casa"], cursor: 5))
+        // Repetir la última palabra no lo hace saltar lejos
+        XCTAssertEqual(sc.align(recognized: ["pierna", "muy", "completo"], cursor: 17), 17)
+        // Tramos cortos del modo mirada: no cruzan el final de frase
+        let r = sc.chunk(at: 8, size: 4)
+        XCTAssertEqual(r, 8..<10, "«sentadilla búlgara.» termina la frase")
+        XCTAssertEqual(sc.chunk(at: 0, size: 4), 0..<4)
+        XCTAssertTrue(Prompter.takeName(Date(timeIntervalSince1970: 0)).hasPrefix("Toma 1970-01-01"))
+    }
 }

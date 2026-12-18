@@ -1,0 +1,873 @@
+import Foundation
+import AppKit
+import SwiftUI
+import AVFoundation
+import Speech
+import Combine
+
+// MARK: - Teleprompter · guion (palabras, alineación con la voz, tramos cortos)
+
+struct PrompterScript {
+    let text: String
+    let ranges: [NSRange]          // posición de cada palabra en el texto
+    let words: [String]            // tal cual
+    let norm: [String]             // normalizadas (minúsculas, sin tildes ni signos)
+
+    init(_ text: String) {
+        self.text = text
+        let ns = text as NSString
+        var r: [NSRange] = [], w: [String] = []
+        let re = try! NSRegularExpression(pattern: "\\S+")
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            r.append(m.range); w.append(ns.substring(with: m.range))
+        }
+        ranges = r; words = w
+        norm = w.map(PrompterScript.normalize)
+    }
+
+    static func normalize(_ s: String) -> String {
+        let f = s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "es_ES"))
+        return String(f.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+
+    private static func same(_ a: String, _ b: String) -> Bool {
+        if a.isEmpty || b.isEmpty { return false }
+        if a == b { return true }
+        // Tolera terminaciones (plural, «haciendo» / «hacienda»…)
+        if a.count >= 5 && b.count >= 5 { return a.prefix(a.count - 1) == b.prefix(a.count - 1) || a.hasPrefix(b) || b.hasPrefix(a) }
+        return false
+    }
+
+    /// Busca dónde va la voz: devuelve el índice de la palabra siguiente a la última reconocida.
+    func align(recognized: [String], cursor: Int, window: Int = 40) -> Int? {
+        let rec = recognized.map(PrompterScript.normalize).filter { !$0.isEmpty }
+        guard !rec.isEmpty, !norm.isEmpty else { return nil }
+        let k = min(4, rec.count)
+        let tail = Array(rec.suffix(k))
+        var best: (score: Int, start: Int)?
+        let lo = max(0, cursor - 3), hi = min(norm.count - 1, cursor + window)
+        guard lo <= hi else { return nil }
+        for s in lo...hi {
+            var score = 0
+            for j in 0..<k where s + j < norm.count && PrompterScript.same(norm[s + j], tail[j]) { score += 1 }
+            guard score > 0 else { continue }
+            if best == nil || score > best!.score || (score == best!.score && abs(s - cursor) < abs(best!.start - cursor)) {
+                best = (score, s)
+            }
+        }
+        guard let b = best else { return nil }
+        let needed = k == 1 ? 1 : max(2, k - 1)
+        if b.score < needed { return nil }
+        // Una sola palabra: solo si está muy cerca y es larga (evita saltos con «de», «la»…)
+        if k == 1 && (abs(b.start - cursor) > 3 || tail[0].count < 4) { return nil }
+        return min(norm.count, b.start + k)
+    }
+
+    /// Tramo corto (modo mirada): palabras alrededor de la posición, sin pasar de un fin de frase.
+    func chunk(at index: Int, size: Int = 4) -> Range<Int> {
+        guard !words.isEmpty else { return 0..<0 }
+        let start = max(0, min(words.count - 1, (index / size) * size))
+        var end = min(words.count, start + size)
+        for i in start..<end where i > start && words[i - 1].last.map({ ".!?…:".contains($0) }) == true { end = i; break }
+        return start..<end
+    }
+}
+
+// MARK: - Captura (iPhone por Cámara de Continuidad o cámara del Mac)
+
+final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    let session = AVCaptureSession()
+    private let movie = AVCaptureMovieFileOutput()
+    private let audioData = AVCaptureAudioDataOutput()
+    private let queue = DispatchQueue(label: "creankte.prompter.capture")
+    private let audioQueue = DispatchQueue(label: "creankte.prompter.audio")
+    var onAudio: ((CMSampleBuffer) -> Void)?
+    var onFinish: ((URL, Error?) -> Void)?
+    private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
+
+    static func videoDevices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera, .builtInWideAngleCamera, .external],
+                                         mediaType: .video, position: .unspecified).devices
+            .sorted { a, b in (a.deviceType == .continuityCamera ? 0 : 1) < (b.deviceType == .continuityCamera ? 0 : 1) }
+    }
+
+    static func audioDevices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+    }
+
+    func configure(video: AVCaptureDevice?, audio: AVCaptureDevice?, quality: PrompterQuality, completion: @escaping (String?) -> Void) {
+        queue.async {
+            var err: String?
+            self.session.beginConfiguration()
+            if let v = self.videoInput { self.session.removeInput(v); self.videoInput = nil }
+            if let a = self.audioInput { self.session.removeInput(a); self.audioInput = nil }
+            if let video {
+                do {
+                    let i = try AVCaptureDeviceInput(device: video)
+                    if self.session.canAddInput(i) { self.session.addInput(i); self.videoInput = i }
+                } catch { err = "No se pudo usar la cámara: \(error.localizedDescription)" }
+            }
+            if let audio {
+                do {
+                    let i = try AVCaptureDeviceInput(device: audio)
+                    if self.session.canAddInput(i) { self.session.addInput(i); self.audioInput = i }
+                } catch { err = "No se pudo usar el micrófono: \(error.localizedDescription)" }
+            }
+            if !self.session.outputs.contains(self.movie), self.session.canAddOutput(self.movie) { self.session.addOutput(self.movie) }
+            if !self.session.outputs.contains(self.audioData), self.session.canAddOutput(self.audioData) {
+                self.session.addOutput(self.audioData)
+                self.audioData.setSampleBufferDelegate(self, queue: self.audioQueue)
+            }
+            for p in quality.presets where self.session.canSetSessionPreset(p) { self.session.sessionPreset = p; break }
+            if let c = self.movie.connection(with: .video), self.movie.availableVideoCodecTypes.contains(.hevc) {
+                self.movie.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.hevc], for: c)
+            }
+            self.session.commitConfiguration()
+            if !self.session.isRunning { self.session.startRunning() }
+            DispatchQueue.main.async { completion(err) }
+        }
+    }
+
+    func stopSession() { queue.async { if self.session.isRunning { self.session.stopRunning() } } }
+
+    func startRecording(to url: URL) { queue.async { self.movie.startRecording(to: url, recordingDelegate: self) } }
+    func stopRecording() { queue.async { if self.movie.isRecording { self.movie.stopRecording() } } }
+    var isRecording: Bool { movie.isRecording }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL, from connections: [AVCaptureConnection], error: Error?) {
+        DispatchQueue.main.async { self.onFinish?(url, error) }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        onAudio?(sampleBuffer)
+    }
+}
+
+enum PrompterQuality: String, CaseIterable, Identifiable {
+    case max, hd1080, hd720
+    var id: String { rawValue }
+    var name: String { self == .max ? "Máxima" : (self == .hd1080 ? "1080p" : "720p") }
+    var presets: [AVCaptureSession.Preset] {
+        switch self {
+        case .max: return [.hd4K3840x2160, .hd1920x1080, .high]
+        case .hd1080: return [.hd1920x1080, .high]
+        case .hd720: return [.hd1280x720, .high]
+        }
+    }
+}
+
+// MARK: - Seguir la voz (reconocimiento en el propio Mac)
+
+final class VoiceFollower {
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var restart: Timer?
+    private let lock = NSLock()
+    var onWords: (([String]) -> Void)?
+    private(set) var running = false
+
+    static func authorize(_ done: @escaping (Bool) -> Void) {
+        SFSpeechRecognizer.requestAuthorization { st in DispatchQueue.main.async { done(st == .authorized) } }
+    }
+
+    var available: Bool { recognizer?.isAvailable ?? false }
+
+    func start() {
+        running = true
+        newTask()
+        // Cada 50 s se renueva la escucha (el reconocimiento tiene límite de duración)
+        restart = Timer.scheduledTimer(withTimeInterval: 50, repeats: true) { [weak self] _ in self?.newTask() }
+    }
+
+    private func newTask() {
+        lock.lock(); defer { lock.unlock() }
+        task?.finish()
+        request?.endAudio()
+        guard running, let r = recognizer else { return }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if r.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        req.taskHint = .dictation
+        request = req
+        task = r.recognitionTask(with: req) { [weak self] res, _ in
+            guard let self, let res else { return }
+            let words = res.bestTranscription.segments.map(\.substring)
+            DispatchQueue.main.async { self.onWords?(words) }
+        }
+    }
+
+    func append(_ sb: CMSampleBuffer) {
+        lock.lock(); let r = request; lock.unlock()
+        r?.appendAudioSampleBuffer(sb)
+    }
+
+    func stop() {
+        running = false
+        restart?.invalidate(); restart = nil
+        lock.lock()
+        task?.finish(); request?.endAudio()
+        task = nil; request = nil
+        lock.unlock()
+    }
+}
+
+// MARK: - Estado del teleprompter
+
+struct PrompterTake: Identifiable {
+    let id = UUID()
+    let url: URL
+    let date: Date
+    var sent = false
+}
+
+@MainActor
+final class Prompter: ObservableObject {
+    static let shared = Prompter()
+
+    enum State: Equatable { case idle, countdown(Int), running, paused }
+
+    @Published var script: String = UserDefaults.standard.string(forKey: "prompterScript") ?? "" {
+        didSet { UserDefaults.standard.set(script, forKey: "prompterScript"); parsed = PrompterScript(script) }
+    }
+    @Published private(set) var parsed = PrompterScript(UserDefaults.standard.string(forKey: "prompterScript") ?? "")
+    @Published var fontSize: Double = UserDefaults.standard.object(forKey: "prompterFont") as? Double ?? 46 {
+        didSet { UserDefaults.standard.set(fontSize, forKey: "prompterFont") }
+    }
+    @Published var wpm: Double = UserDefaults.standard.object(forKey: "prompterWPM") as? Double ?? 140 {
+        didSet { UserDefaults.standard.set(wpm, forKey: "prompterWPM") }
+    }
+    @Published var columnWidth: Double = 0.42 { didSet { placePanel() } }
+    @Published var panelHeight: Double = 0.34 { didSet { placePanel() } }
+    @Published var mirror = false
+    @Published var followVoice = true
+    @Published var gazeMode = false
+    @Published var countdownSeconds = 3
+    @Published var autoSend = true
+    @Published var quality: PrompterQuality = .max
+    @Published var showPanel = true { didSet { showPanel ? openPanel() : closePanel() } }
+
+    @Published var state: State = .idle
+    @Published var recording = false
+    @Published var position: Double = 0           // palabra actual (con decimales)
+    @Published var elapsed: TimeInterval = 0
+    @Published var message: String?
+    @Published var videoDevices: [AVCaptureDevice] = []
+    @Published var audioDevices: [AVCaptureDevice] = []
+    @Published var videoID: String? { didSet { if oldValue != videoID { reconfigure() } } }
+    @Published var audioID: String? { didSet { if oldValue != audioID { reconfigure() } } }
+    @Published var takes: [PrompterTake] = []
+    @Published var cameraReady = false
+
+    let capture = PrompterCapture()
+    private let voice = VoiceFollower()
+    private var voiceTarget: Double?
+    private var tick: Timer?
+    private var lastTick = Date()
+    private var startDate = Date()
+    private var keyMonitor: Any?
+    private var panel: NSPanel?
+    private var observers: [Any] = []
+    private var started = false
+
+    static var takesFolder: URL {
+        let base = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("CreAnk-Te/Teleprompter", isDirectory: true)
+    }
+
+    static func takeName(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return "Toma " + f.string(from: d)
+    }
+
+    var currentWord: Int { min(max(0, Int(position)), max(0, parsed.words.count - 1)) }
+    var progress: Double { parsed.words.isEmpty ? 0 : min(1, position / Double(parsed.words.count)) }
+    var deviceName: String { videoDevices.first { $0.uniqueID == videoID }?.localizedName ?? "Sin cámara" }
+    var usingIPhone: Bool { videoDevices.first { $0.uniqueID == videoID }?.deviceType == .continuityCamera }
+
+    // MARK: Entrar y salir de la pestaña
+
+    func appear() {
+        if !started {
+            started = true
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshDevices(autoPick: true) }
+            })
+            observers.append(nc.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshDevices(autoPick: true) }
+            })
+            capture.onFinish = { [weak self] url, err in MainActor.assumeIsolated { self?.finished(url, err) } }
+            let v = voice
+            capture.onAudio = { sb in v.append(sb) }
+            voice.onWords = { [weak self] w in MainActor.assumeIsolated { self?.heard(w) } }
+            loadTakes()
+        }
+        AVCaptureDevice.requestAccess(for: .video) { ok in
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if !ok { self.message = "Da permiso de cámara a CreAnk-Te en Ajustes del Sistema › Privacidad › Cámara." }
+                        self.refreshDevices(autoPick: true)
+                        self.reconfigure()
+                    }
+                }
+            }
+        }
+        if showPanel { openPanel() }
+    }
+
+    func disappear() {
+        if recording { stop() }
+        closePanel()
+        capture.stopSession()
+        cameraReady = false
+    }
+
+    func refreshDevices(autoPick: Bool) {
+        videoDevices = PrompterCapture.videoDevices()
+        audioDevices = PrompterCapture.audioDevices()
+        if autoPick {
+            // El iPhone (Cámara de Continuidad) tiene preferencia
+            if let iphone = videoDevices.first(where: { $0.deviceType == .continuityCamera }), videoID != iphone.uniqueID, !recording {
+                videoID = iphone.uniqueID
+                message = "iPhone conectado como cámara: \(iphone.localizedName)"
+            } else if videoID == nil || !videoDevices.contains(where: { $0.uniqueID == videoID }) {
+                videoID = videoDevices.first?.uniqueID
+            }
+            if audioID == nil || !audioDevices.contains(where: { $0.uniqueID == audioID }) {
+                // Micrófono del iPhone si está, si no el del Mac
+                audioID = (audioDevices.first { $0.localizedName.lowercased().contains("iphone") } ?? audioDevices.first)?.uniqueID
+            }
+        }
+    }
+
+    private func reconfigure() {
+        guard started, !recording else { return }
+        let v = videoDevices.first { $0.uniqueID == videoID }, a = audioDevices.first { $0.uniqueID == audioID }
+        capture.configure(video: v, audio: a, quality: quality) { [weak self] err in
+            MainActor.assumeIsolated {
+                self?.cameraReady = v != nil && err == nil
+                if let err { self?.message = err }
+            }
+        }
+    }
+
+    func applyQuality() { reconfigure() }
+
+    // MARK: Grabar, ensayar, parar
+
+    func record() { begin(recording: true) }
+    func rehearse() { begin(recording: false) }
+
+    private func begin(recording rec: Bool) {
+        guard state == .idle || state == .paused else { return }
+        if rec && !cameraReady { message = "No hay cámara lista. Conecta el iPhone o elige la del Mac."; NSSound.beep(); return }
+        if parsed.words.isEmpty { message = "Escribe o pega primero el guion." }
+        if state == .idle { position = 0 }
+        if showPanel { openPanel() }
+        var n = countdownSeconds
+        if n <= 0 { go(rec); return }
+        state = .countdown(n)
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { t.invalidate(); return }
+                guard case .countdown = self.state else { t.invalidate(); return }
+                n -= 1
+                if n <= 0 { t.invalidate(); self.go(rec) } else { self.state = .countdown(n); NSSound(named: "Tink")?.play() }
+            }
+        }
+    }
+
+    private func go(_ rec: Bool) {
+        state = .running
+        startDate = Date()
+        elapsed = 0
+        if rec {
+            try? FileManager.default.createDirectory(at: Self.takesFolder, withIntermediateDirectories: true)
+            let url = Self.takesFolder.appendingPathComponent(Self.takeName(Date()) + ".mov")
+            capture.startRecording(to: url)
+            recording = true
+        }
+        if followVoice {
+            VoiceFollower.authorize { [weak self] ok in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if ok && self.voice.available { self.voice.start() }
+                    else { self.message = "Sin permiso de reconocimiento de voz: el texto avanza a la velocidad fijada." }
+                }
+            }
+        }
+        lastTick = Date()
+        tick?.invalidate()
+        tick = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.step() } }
+    }
+
+    func togglePause() {
+        switch state {
+        case .running: state = .paused
+        case .paused: state = .running; lastTick = Date()
+        case .idle: record()
+        case .countdown: state = .idle
+        }
+    }
+
+    func stop() {
+        tick?.invalidate(); tick = nil
+        voice.stop()
+        voiceTarget = nil
+        state = .idle
+        if recording { capture.stopRecording(); recording = false }
+    }
+
+    private func step() {
+        let now = Date()
+        let dt = now.timeIntervalSince(lastTick)
+        lastTick = now
+        if recording { elapsed = now.timeIntervalSince(startDate) }
+        guard state == .running else { return }
+        let total = Double(parsed.words.count)
+        if followVoice && voice.running {
+            // Avanza suave hasta donde va la voz; si no se oye nada, se queda quieto
+            if let t = voiceTarget { position += (t - position) * min(1, dt * 6) }
+        } else {
+            position += wpm / 60 * dt
+        }
+        position = min(total, max(0, position))
+    }
+
+    private func heard(_ words: [String]) {
+        guard state == .running else { return }
+        if let i = parsed.align(recognized: words, cursor: Int(voiceTarget ?? position)) {
+            voiceTarget = Double(i)
+        }
+    }
+
+    func nudgeSpeed(_ d: Double) { wpm = max(40, min(400, wpm + d)) }
+    func nudgeFont(_ f: Double) { fontSize = max(18, min(160, fontSize * f)) }
+    func jump(_ dir: Int) {
+        // Salta a la frase anterior o siguiente
+        let w = parsed.words
+        guard !w.isEmpty else { return }
+        var i = currentWord + dir
+        while i > 0 && i < w.count - 1 && !(w[i - 1].last.map { ".!?…".contains($0) } ?? false) { i += dir }
+        position = Double(max(0, min(w.count - 1, i)))
+        voiceTarget = position
+    }
+
+    // MARK: Tomas
+
+    private func finished(_ url: URL, _ err: Error?) {
+        if let err, (err as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool != true {
+            message = "La grabación falló: \(err.localizedDescription)"
+            return
+        }
+        var t = PrompterTake(url: url, date: Date())
+        if autoSend { send(&t) }
+        takes.insert(t, at: 0)
+        message = autoSend ? "Toma guardada y enviada a Vídeo: \(url.lastPathComponent)" : "Toma guardada: \(url.lastPathComponent)"
+    }
+
+    private func send(_ t: inout PrompterTake) {
+        let url = t.url
+        t.sent = true
+        Task { @MainActor in
+            let p = Project.shared
+            if let item = await p.importOne(url) {
+                let end = p.clips.map(\.end).max() ?? 0
+                p.place(item, at: end, track: 0)
+            }
+        }
+    }
+
+    func sendTake(_ id: UUID) {
+        guard let i = takes.firstIndex(where: { $0.id == id }) else { return }
+        var t = takes[i]
+        send(&t)
+        takes[i] = t
+        message = "Enviada a Vídeo: \(t.url.lastPathComponent)"
+    }
+
+    func loadTakes() {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: Self.takesFolder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        takes = items.filter { $0.pathExtension.lowercased() == "mov" }
+            .map { PrompterTake(url: $0, date: (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()) }
+            .sorted { $0.date > $1.date }
+    }
+
+    func reveal(_ t: PrompterTake) { NSWorkspace.shared.activateFileViewerSelecting([t.url]) }
+
+    // MARK: Ventana del texto bajo la cámara
+
+    func openPanel() {
+        if panel == nil {
+            let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.level = .floating
+            p.isMovableByWindowBackground = true
+            p.hidesOnDeactivate = false
+            p.backgroundColor = .black
+            p.hasShadow = true
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            p.contentView = NSHostingView(rootView: PrompterPanelView(p: self))
+            panel = p
+        }
+        placePanel()
+        panel?.orderFrontRegardless()
+    }
+
+    func closePanel() { panel?.orderOut(nil) }
+
+    /// Arriba y centrado: justo debajo de donde va el iPhone.
+    func placePanel() {
+        guard let p = panel else { return }
+        let screen = NSApp.mainWindow?.screen ?? NSScreen.main
+        guard let vf = screen?.visibleFrame else { return }
+        let w = vf.width * columnWidth, h = vf.height * panelHeight
+        p.setFrame(NSRect(x: vf.midX - w / 2, y: vf.maxY - h, width: w, height: h), display: true)
+    }
+
+    // MARK: Teclado
+
+    func installKeys() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] e in
+            guard let self else { return e }
+            return MainActor.assumeIsolated { self.handle(e) ? nil : e }
+        }
+    }
+
+    private func handle(_ e: NSEvent) -> Bool {
+        guard Project.shared.workspace == .prompter, NSApp.keyWindow?.attachedSheet == nil else { return false }
+        if NSApp.keyWindow?.firstResponder is NSText {
+            if e.keyCode == 53 && state != .idle { stop(); return true }
+            return false
+        }
+        let cmd = e.modifierFlags.contains(.command)
+        switch e.keyCode {
+        case 49: togglePause(); return true
+        case 53: if state != .idle { stop(); return true }
+        case 126: if cmd { nudgeFont(1.1) } else { nudgeSpeed(10) }; return true
+        case 125: if cmd { nudgeFont(1 / 1.1) } else { nudgeSpeed(-10) }; return true
+        case 123: jump(-1); return true
+        case 124: jump(1); return true
+        default: break
+        }
+        if cmd, let c = e.charactersIgnoringModifiers {
+            if c == "+" || c == "=" { nudgeFont(1.1); return true }
+            if c == "-" { nudgeFont(1 / 1.1); return true }
+        }
+        if !cmd, e.charactersIgnoringModifiers?.lowercased() == "r", state == .idle { record(); return true }
+        return false
+    }
+}
+
+// MARK: - Vista del texto (se desplaza sola)
+
+/// Texto del guion que se desplaza: la palabra actual queda en la línea de lectura (arriba, cerca del objetivo).
+final class PrompterTextNSView: NSView {
+    private let scroll = NSScrollView()
+    private let tv = NSTextView()
+    var readingLine: CGFloat = 0.22
+    private var lastText = ""
+    private var lastFont: CGFloat = 0
+    private var lastWidth: CGFloat = 0
+    private var lastColored = -1
+    private var current: CGFloat = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.autoresizingMask = [.width, .height]
+        tv.isEditable = false
+        tv.isSelectable = false
+        tv.drawsBackground = false
+        tv.textContainerInset = NSSize(width: 24, height: 0)
+        tv.isVerticallyResizable = true
+        tv.autoresizingMask = [.width]
+        scroll.documentView = tv
+        addSubview(scroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError("no usado") }
+
+    override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        tv.frame.size.width = bounds.width
+        // Hueco arriba y abajo para que la primera y la última palabra lleguen a la línea de lectura
+        tv.textContainerInset = NSSize(width: 24, height: bounds.height)
+        tv.sizeToFit()
+    }
+
+    func update(script: PrompterScript, fontSize: CGFloat, position: Double, mirror: Bool, follow: Bool) {
+        if script.text != lastText || fontSize != lastFont || bounds.width != lastWidth {
+            lastText = script.text; lastFont = fontSize; lastWidth = bounds.width; lastColored = -1
+            let ps = NSMutableParagraphStyle()
+            ps.lineSpacing = fontSize * 0.25
+            ps.alignment = .center
+            tv.textStorage?.setAttributedString(NSAttributedString(string: script.text, attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: ps
+            ]))
+            tv.sizeToFit()
+            tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+        }
+        layer?.sublayerTransform = mirror ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
+        if mirror { layer?.sublayerTransform = CATransform3DConcat(CATransform3DMakeScale(-1, 1, 1), CATransform3DMakeTranslation(bounds.width, 0, 0)) }
+        guard !script.ranges.isEmpty, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
+        let i = min(script.ranges.count - 1, max(0, Int(position)))
+        // Lo ya leído, en gris
+        if i != lastColored, let ts = tv.textStorage {
+            lastColored = i
+            ts.beginEditing()
+            let start = script.ranges[i].location
+            ts.addAttribute(.foregroundColor, value: NSColor(white: 0.42, alpha: 1), range: NSRange(location: 0, length: start))
+            ts.addAttribute(.foregroundColor, value: NSColor.white, range: NSRange(location: start, length: ts.length - start))
+            ts.endEditing()
+        }
+        func y(_ k: Int) -> CGFloat {
+            let gr = lm.glyphRange(forCharacterRange: script.ranges[k], actualCharacterRange: nil)
+            return lm.boundingRect(forGlyphRange: gr, in: tc).midY + tv.textContainerInset.height
+        }
+        let frac = CGFloat(position - Double(Int(position)))
+        let y0 = y(i), y1 = i + 1 < script.ranges.count ? y(i + 1) : y0
+        let target = y0 + (y1 - y0) * frac - bounds.height * readingLine
+        current += (target - current) * 0.25
+        if abs(target - current) < 0.5 { current = target }
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, current)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+}
+
+struct PrompterTextView: NSViewRepresentable {
+    @ObservedObject var p: Prompter
+    func makeNSView(context: Context) -> PrompterTextNSView { PrompterTextNSView(frame: .zero) }
+    func updateNSView(_ v: PrompterTextNSView, context: Context) {
+        v.update(script: p.parsed, fontSize: CGFloat(p.fontSize), position: p.position, mirror: p.mirror, follow: p.followVoice)
+    }
+}
+
+/// Lo que se ve bajo la cámara.
+struct PrompterPanelView: View {
+    @ObservedObject var p: Prompter
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black
+            if p.gazeMode {
+                let r = p.parsed.chunk(at: p.currentWord)
+                Text(p.parsed.words[r].joined(separator: " "))
+                    .font(.system(size: p.fontSize * 1.3, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 18)
+                    .padding(.horizontal, 20)
+                    .scaleEffect(x: p.mirror ? -1 : 1, y: 1)
+                    .animation(.easeOut(duration: 0.12), value: r)
+            } else {
+                PrompterTextView(p: p)
+                // Línea de lectura
+                GeometryReader { g in
+                    HStack {
+                        Image(systemName: "arrowtriangle.right.fill").foregroundStyle(Color.red.opacity(0.9))
+                        Spacer()
+                        Image(systemName: "arrowtriangle.left.fill").foregroundStyle(Color.red.opacity(0.9))
+                    }
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 4)
+                    .position(x: g.size.width / 2, y: g.size.height * 0.22)
+                }
+            }
+            if case .countdown(let n) = p.state {
+                Text("\(n)").font(.system(size: 120, weight: .heavy)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.black.opacity(0.6))
+            }
+            HStack(spacing: 8) {
+                if p.recording { Circle().fill(Color.red).frame(width: 10, height: 10); Text(timeString(p.elapsed)).monospacedDigit() }
+                if p.state == .paused { Text("PAUSA").bold() }
+                Spacer()
+                if p.followVoice && p.state == .running { Image(systemName: "waveform").foregroundStyle(.green) }
+            }
+            .font(.caption)
+            .foregroundStyle(.white)
+            .padding(6)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+}
+
+func timeString(_ t: TimeInterval) -> String {
+    let s = Int(t)
+    return String(format: "%02d:%02d", s / 60, s % 60)
+}
+
+// MARK: - Vista previa de la cámara
+
+struct CameraPreview: NSViewRepresentable {
+    let session: AVCaptureSession
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        v.wantsLayer = true
+        let l = AVCaptureVideoPreviewLayer(session: session)
+        l.videoGravity = .resizeAspect
+        l.frame = v.bounds
+        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        v.layer = CALayer()
+        v.layer?.backgroundColor = NSColor.black.cgColor
+        v.layer?.addSublayer(l)
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+// MARK: - Pestaña Teleprompter
+
+struct PrompterWorkspace: View {
+    @ObservedObject var p: Prompter
+    private let panelColor = Color(red: 0.157, green: 0.165, blue: 0.18)
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                ZStack {
+                    CameraPreview(session: p.capture.session)
+                    if !p.cameraReady {
+                        VStack(spacing: 10) {
+                            Image(systemName: "iphone.gen3.radiowaves.left.and.right").font(.system(size: 44, weight: .light))
+                            Text("Buscando cámara…").font(.title3.bold())
+                            Text("Acerca el iPhone, bloquéalo y ponlo de lado sobre la pantalla (o conéctalo por cable).\nMac e iPhone con la misma cuenta de Apple, wifi y Bluetooth activados.")
+                                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                            Button("Buscar de nuevo") { p.refreshDevices(autoPick: true) }
+                        }
+                        .padding(30)
+                    }
+                    if case .countdown(let n) = p.state {
+                        Text("\(n)").font(.system(size: 160, weight: .heavy)).foregroundStyle(.white).shadow(radius: 10)
+                    }
+                    VStack {
+                        HStack {
+                            if p.recording {
+                                HStack(spacing: 6) { Circle().fill(.red).frame(width: 12, height: 12); Text("REC " + timeString(p.elapsed)).monospacedDigit().bold() }
+                                    .padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Color.black.opacity(0.6)))
+                            }
+                            Spacer()
+                            Label(p.deviceName, systemImage: p.usingIPhone ? "iphone" : "web.camera")
+                                .font(.caption).padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Color.black.opacity(0.6)))
+                        }
+                        Spacer()
+                        ProgressView(value: p.progress).tint(.red)
+                    }
+                    .padding(12)
+                }
+                .background(Color.black)
+                controls
+            }
+            Divider()
+            sidebar.frame(width: 340).background(panelColor)
+        }
+        .onAppear { p.appear() }
+        .onDisappear { p.disappear() }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 14) {
+            if p.state == .idle {
+                Button { p.record() } label: { Label("Grabar", systemImage: "record.circle.fill").font(.title3.bold()) }
+                    .buttonStyle(.borderedProminent).tint(.red).controlSize(.large).help("Grabar (R)")
+                Button { p.rehearse() } label: { Label("Ensayar", systemImage: "text.viewfinder") }
+                    .controlSize(.large).help("Pasa el texto sin grabar")
+            } else {
+                Button { p.togglePause() } label: { Label(p.state == .paused ? "Seguir" : "Pausa", systemImage: p.state == .paused ? "play.fill" : "pause.fill") }
+                    .controlSize(.large).help("Espacio")
+                Button { p.stop() } label: { Label(p.recording ? "Parar y guardar" : "Parar", systemImage: "stop.fill").font(.title3.bold()) }
+                    .buttonStyle(.borderedProminent).tint(p.recording ? .red : .gray).controlSize(.large).help("Esc")
+            }
+            Spacer()
+            HStack(spacing: 4) {
+                Image(systemName: "hare")
+                Slider(value: $p.wpm, in: 40...300).frame(width: 120)
+                Text("\(Int(p.wpm)) ppm").font(.caption.monospacedDigit()).frame(width: 56)
+            }
+            .help("Velocidad (palabras por minuto) · ↑ ↓")
+            .opacity(p.followVoice ? 0.5 : 1)
+            HStack(spacing: 4) {
+                Image(systemName: "textformat.size")
+                Slider(value: $p.fontSize, in: 18...140).frame(width: 110)
+                Text("\(Int(p.fontSize))").font(.caption.monospacedDigit()).frame(width: 30)
+            }
+            .help("Tamaño de letra · ⌘+ ⌘−")
+            if let m = p.message { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: 260, alignment: .trailing) }
+        }
+        .padding(12)
+        .background(panelColor)
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("GUION").font(.caption.bold()).foregroundStyle(.secondary)
+                TextEditor(text: $p.script)
+                    .font(.system(size: 14))
+                    .frame(height: 220)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.black.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .disabled(p.state != .idle)
+                Text("\(p.parsed.words.count) palabras · unos \(timeString(Double(p.parsed.words.count) / max(1, p.wpm) * 60)) a \(Int(p.wpm)) ppm")
+                    .font(.caption).foregroundStyle(.secondary)
+
+                Text("CÓMO SE MUEVE EL TEXTO").font(.caption.bold()).foregroundStyle(.secondary)
+                Toggle("Sigue mi voz", isOn: $p.followVoice)
+                    .help("El texto avanza mientras hablas y se para si te paras (reconocimiento en el propio Mac)")
+                Toggle("Modo mirada (3-4 palabras pegadas a la cámara)", isOn: $p.gazeMode)
+                Toggle("Espejo (para cristal de teleprompter)", isOn: $p.mirror)
+                Stepper("Cuenta atrás: \(p.countdownSeconds) s", value: $p.countdownSeconds, in: 0...10)
+
+                Text("TEXTO BAJO LA CÁMARA").font(.caption.bold()).foregroundStyle(.secondary)
+                Toggle("Mostrar", isOn: $p.showPanel)
+                HStack { Text("Ancho").font(.caption); Slider(value: $p.columnWidth, in: 0.2...0.9) }
+                HStack { Text("Alto").font(.caption); Slider(value: $p.panelHeight, in: 0.15...0.8) }
+                Button("Volver a ponerlo bajo la cámara") { p.placePanel() }.font(.caption)
+
+                Text("CÁMARA Y SONIDO").font(.caption.bold()).foregroundStyle(.secondary)
+                Picker("Cámara", selection: Binding(get: { p.videoID ?? "" }, set: { p.videoID = $0 })) {
+                    ForEach(p.videoDevices, id: \.uniqueID) { d in
+                        Text((d.deviceType == .continuityCamera ? "📱 " : "") + d.localizedName).tag(d.uniqueID)
+                    }
+                }
+                .disabled(p.recording)
+                Picker("Micrófono", selection: Binding(get: { p.audioID ?? "" }, set: { p.audioID = $0 })) {
+                    ForEach(p.audioDevices, id: \.uniqueID) { d in Text(d.localizedName).tag(d.uniqueID) }
+                }
+                .disabled(p.recording)
+                Picker("Calidad", selection: $p.quality) { ForEach(PrompterQuality.allCases) { Text($0.name).tag($0) } }
+                    .onChange(of: p.quality) { _, _ in p.applyQuality() }
+                    .disabled(p.recording)
+                Toggle("Al parar, enviar la toma a Vídeo", isOn: $p.autoSend)
+
+                Text("TOMAS").font(.caption.bold()).foregroundStyle(.secondary)
+                if p.takes.isEmpty { Text("Todavía no hay tomas.").font(.caption).foregroundStyle(.secondary) }
+                ForEach(p.takes) { t in
+                    HStack {
+                        Image(systemName: t.sent ? "checkmark.circle.fill" : "film").foregroundStyle(t.sent ? .green : .secondary)
+                        Text(t.url.deletingPathExtension().lastPathComponent).font(.caption).lineLimit(1)
+                        Spacer()
+                        Button { p.sendTake(t.id) } label: { Image(systemName: "arrow.right.square") }.buttonStyle(.plain).help("Enviar a Vídeo")
+                        Button { p.reveal(t) } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("Mostrar en el Finder")
+                    }
+                }
+                Button("Ir a Vídeo") { Project.shared.workspace = .video }
+                Text("Atajos: R grabar · espacio pausa · Esc parar · ↑↓ velocidad · ⌘+ ⌘− letra · ←→ frase anterior/siguiente")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(14)
+        }
+    }
+}

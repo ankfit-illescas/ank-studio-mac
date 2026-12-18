@@ -44,9 +44,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSCameraUsageDescription</key><string>CreAnk-Te usa la cámara para el Plató.</string>
-  <key>NSMicrophoneUsageDescription</key><string>CreAnk-Te usa el micrófono para grabar en el Plató y dictar subtítulos.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>CreAnk-Te reconoce tu voz para crear subtítulos automáticos.</string>
+  <key>NSCameraUsageDescription</key><string>CreAnk-Te usa la cámara (o tu iPhone) para grabar con el Teleprompter.</string>
+  <key>NSCameraUseContinuityCameraDeviceType</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>CreAnk-Te usa el micrófono para grabar con el Teleprompter.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>CreAnk-Te escucha tu voz para que el texto del Teleprompter avance a tu ritmo, sin internet.</string>
 </dict></plist>
 PLIST
 

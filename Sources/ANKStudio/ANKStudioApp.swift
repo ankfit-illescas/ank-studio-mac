@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Project.shared.installKeys()
         ImageStudio.shared.installKeys()
+        Prompter.shared.installKeys()
         showSplash()
     }
 
@@ -132,13 +133,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum Workspace: String, CaseIterable, Identifiable {
     case foto = "Fotos y diseño"
     case video = "Vídeo"
-    case historias = "Historias"
+    case prompter = "Teleprompter"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .foto: return "paintbrush.pointed"
         case .video: return "film"
-        case .historias: return "rectangle.portrait.on.rectangle.portrait"
+        case .prompter: return "text.viewfinder"
         }
     }
 }
@@ -183,16 +184,8 @@ struct RootView: View {
                 VideoWorkspace(p: p)
             case .foto:
                 PhotoWorkspace(s: ImageStudio.shared)
-            case .historias:
-                ZStack {
-                    Color(white: 0.13)
-                    VStack(spacing: 12) {
-                        Image(systemName: p.workspace.icon).font(.system(size: 54, weight: .light))
-                        Text(p.workspace.rawValue).font(.title2.bold())
-                        Text("Esta parte llega en las siguientes fases de la versión nativa.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
+            case .prompter:
+                PrompterWorkspace(p: Prompter.shared)
             }
         }
     }
