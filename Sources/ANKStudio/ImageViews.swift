@@ -353,7 +353,7 @@ final class ImageStudio: ObservableObject {
             let p = NSSavePanel()
             let psd = UTType("com.adobe.photoshop-image") ?? UTType(filenameExtension: "psd") ?? .data
             p.allowedContentTypes = [psd, UTType(filenameExtension: "creankimg") ?? .data]
-            p.showsContentTypes = true
+            if #available(macOS 15.0, *) { p.showsContentTypes = true }
             p.nameFieldStringValue = d.name + ".psd"
             p.message = "PSD: se abre en Photoshop con sus capas · CreAnk-Te: además mantiene textos y formas editables"
             guard p.runModal() == .OK, let u = p.url else { return }
@@ -691,9 +691,10 @@ final class ImageStudio: ObservableObject {
         if removeBackground, d.active?.mask != nil { message = "La capa ya tiene máscara."; return }
         busy = removeBackground ? "Eliminando fondo…" : "Buscando el sujeto…"
         let mode = selMode
-        Task.detached(priority: .userInitiated) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 60_000_000)      // deja ver el aviso «Buscando…»
             let result = Result { try d.subjectMask() }
-            await MainActor.run {
+            do {
                 self.busy = nil
                 switch result {
                 case .success(let m):
@@ -1792,7 +1793,7 @@ struct PhotoWorkspace: View {
         }
         .background(Color(red: 0.106, green: 0.114, blue: 0.129))
         .sheet(isPresented: $s.showNewDoc) { NewDocSheet(s: s) }
-        .sheet(isPresented: $s.showExport) { if let d = s.doc { ExportSheet(s: s, d: d) } }
+        .sheet(isPresented: $s.showExport) { if let d = s.doc { ImgExportSheet(s: s, d: d) } }
         .onAppear { s.installKeys() }
     }
 }

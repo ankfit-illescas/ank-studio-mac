@@ -448,7 +448,7 @@ struct TabDrop: DropDelegate {
 
 // MARK: - Exportar como
 
-struct ExportSheet: View {
+struct ImgExportSheet: View {
     @ObservedObject var s: ImageStudio
     @ObservedObject var d: ImageDoc
     @State private var o = ImgExportOptions()
@@ -528,7 +528,8 @@ struct ExportSheet: View {
         token += 1
         let t = token, opts = o
         working = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            guard t == token else { return }
             let data = try? d.exportData(opts)
             var img: NSImage?
             if let data, opts.format != .psd, opts.format != .pdf, let rep = NSBitmapImageRep(data: data) {
@@ -536,12 +537,9 @@ struct ExportSheet: View {
             } else if let c = d.composite() {
                 img = NSImage(cgImage: c, size: NSSize(width: c.width, height: c.height))
             }
-            DispatchQueue.main.async {
-                guard t == token else { return }
-                preview = img
-                bytes = data?.count
-                working = false
-            }
+            preview = img
+            bytes = data?.count
+            working = false
         }
     }
 
