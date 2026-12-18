@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 // MARK: - PSD con capas (formato publicado por Adobe: «Adobe Photoshop File Formats Specification»)
 
-private struct BEWriter {
+struct BEWriter {
     var d = Data()
     mutating func u8(_ v: UInt8) { d.append(v) }
     mutating func u16(_ v: UInt16) { d.append(UInt8(v >> 8)); d.append(UInt8(v & 0xFF)) }
@@ -19,7 +19,7 @@ private struct BEWriter {
     mutating func pad(to m: Int, from start: Int) { while (d.count - start) % m != 0 { d.append(0) } }
 }
 
-private struct BEReader {
+struct BEReader {
     let d: [UInt8]
     var p = 0
     init(_ data: Data) { d = [UInt8](data) }
