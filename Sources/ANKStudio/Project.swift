@@ -24,6 +24,7 @@ final class Project: ObservableObject {
         didSet {
             RenderStore.shared.set(clips)
             scheduleAutosave()
+            if !loadingProject && clips != oldValue { unsaved = true }
             guard !interacting else { return }
             if clips.map(\.structural) == oldValue.map(\.structural) { refreshFrame() } else { scheduleRebuild() }
         }
@@ -328,6 +329,7 @@ final class Project: ObservableObject {
             let (item, lm) = try await MediaLoader.load(url, id: id, name: name)
             loaded[item.id] = lm
             media.append(item)
+            if !loadingProject { unsaved = true }
             cache.generate(item: item, asset: lm.asset)
             scheduleRebuild()
             return item
@@ -1167,6 +1169,8 @@ final class Project: ObservableObject {
     }
 
     private var loadingProject = false
+    /// Hay cambios sin guardar en el proyecto de vídeo.
+    var unsaved = false
 
     func autosaveNow() {
         guard !loadingProject else { return }
@@ -1245,6 +1249,7 @@ final class Project: ObservableObject {
         sourcePlayer.replaceCurrentItem(with: nil)
         settings = SeqSettings()
         seek(0)
+        unsaved = false
     }
 
     func save(as saveAs: Bool) {
@@ -1262,6 +1267,7 @@ final class Project: ObservableObject {
             enc.outputFormatting = [.prettyPrinted]
             try enc.encode(ProjectFile(settings: settings, media: media, clips: rootClips())).write(to: url)
             fileURL = url
+            unsaved = false
             message = "Proyecto guardado: \(url.lastPathComponent)"
         } catch {
             message = "No se pudo guardar: \(error.localizedDescription)"

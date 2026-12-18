@@ -297,8 +297,15 @@ final class Prompter: ObservableObject {
     @Published var wpm: Double = UserDefaults.standard.object(forKey: "prompterWPM") as? Double ?? 140 {
         didSet { UserDefaults.standard.set(wpm, forKey: "prompterWPM") }
     }
-    @Published var columnWidth: Double = 0.42 { didSet { placePanel() } }
-    @Published var panelHeight: Double = 0.34 { didSet { placePanel() } }
+    @Published var columnWidth: Double = 0.5
+    @Published var stripHeight: Double = UserDefaults.standard.object(forKey: "prompterStrip") as? Double ?? 240 {
+        didSet { UserDefaults.standard.set(stripHeight, forKey: "prompterStrip") }
+    }
+    // Formato de la toma (se encuadra al exportar, a la resolución completa)
+    @Published var aspect: PrompterAspect = .vertical
+    @Published var rotation = 0              // 0 · 90 (derecha) · -90 (izquierda)
+    @Published var framing = 0.0             // -1 izquierda … 1 derecha (o arriba/abajo)
+    @Published var sourceSize = CGSize.zero
     @Published var mirror = false
     @Published var followVoice = true
     @Published var gazeMode = false
@@ -319,7 +326,7 @@ final class Prompter: ObservableObject {
     @Published var lightIntensity = 0.85 { didSet { LightRing.shared.update(self) } }
     @Published var lightWidth = 110.0 { didSet { LightRing.shared.update(self) } }
     @Published var lightWarmth = 0.5 { didSet { LightRing.shared.update(self) } }
-    @Published var showPanel = true { didSet { showPanel ? openPanel() : closePanel() } }
+    @Published var showPanel = true
 
     @Published var state: State = .idle
     @Published var recording = false
@@ -340,7 +347,6 @@ final class Prompter: ObservableObject {
     private var lastTick = Date()
     private var startDate = Date()
     private var keyMonitor: Any?
-    private var panel: NSPanel?
     private var observers: [Any] = []
     private var started = false
 
@@ -383,13 +389,15 @@ final class Prompter: ObservableObject {
                     MainActor.assumeIsolated {
                         defer { busy.leave() }
                         guard let self else { return }
-                        var out = img
+                        var out = PrompterFrame.rotate(img, self.rotation)
+                        let ext = out.extent
+                        if self.sourceSize != ext.size { self.sourceSize = ext.size }
                         if self.filterName != "Neutro" {
                             let (cfg, _) = ColorStudioConfig.recipe(self.filterName)
-                            out = ColorStudio.render(img, ext: img.extent, config: cfg, t: 0, strength: self.filterStrength, creative: 1)
+                            out = ColorStudio.render(out, ext: ext, config: cfg, t: 0, strength: self.filterStrength, creative: 1)
                         }
-                        if self.mirrorPreview { out = out.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -img.extent.width, y: 0)) }
-                        self.preview.image = ANKCompositor.ciContext.createCGImage(out, from: img.extent)
+                        if self.mirrorPreview { out = out.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -ext.width, y: 0)) }
+                        self.preview.image = ANKCompositor.ciContext.createCGImage(out, from: ext)
                     }
                 }
             }
@@ -407,12 +415,10 @@ final class Prompter: ObservableObject {
                 }
             }
         }
-        if showPanel { openPanel() }
     }
 
     func disappear() {
         if recording { stop() }
-        closePanel()
         if lightOn { lightOn = false }
         capture.stopSession()
         cameraReady = false
@@ -461,7 +467,6 @@ final class Prompter: ObservableObject {
         if rec && !cameraReady { message = "No hay cámara lista. Conecta el iPhone o elige la del Mac."; NSSound.beep(); return }
         if parsed.words.isEmpty { message = "Escribe o pega primero el guion." }
         if state == .idle { position = 0 }
-        if showPanel { openPanel() }
         var n = countdownSeconds
         if n <= 0 { go(rec); return }
         state = .countdown(n)
@@ -571,36 +576,6 @@ final class Prompter: ObservableObject {
     }
 
     func reveal(_ t: PrompterTake) { NSWorkspace.shared.activateFileViewerSelecting([t.url]) }
-
-    // MARK: Ventana del texto bajo la cámara
-
-    func openPanel() {
-        if panel == nil {
-            let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.level = .floating
-            p.isMovableByWindowBackground = true
-            p.hidesOnDeactivate = false
-            p.backgroundColor = .black
-            p.hasShadow = true
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            p.contentView = NSHostingView(rootView: PrompterPanelView(p: self))
-            panel = p
-        }
-        placePanel()
-        panel?.orderFrontRegardless()
-    }
-
-    func closePanel() { panel?.orderOut(nil) }
-
-    /// Arriba y centrado: justo debajo de donde va el iPhone.
-    func placePanel() {
-        guard let p = panel else { return }
-        let screen = NSApp.mainWindow?.screen ?? NSScreen.main
-        guard let vf = screen?.visibleFrame else { return }
-        let w = vf.width * columnWidth, h = vf.height * panelHeight
-        let top = lightOn ? vf.maxY - max(0, lightWidth - (screen!.frame.maxY - vf.maxY)) : vf.maxY
-        p.setFrame(NSRect(x: vf.midX - w / 2, y: top - h, width: w, height: h), display: true)
-    }
 
     // MARK: Teclado
 
@@ -796,12 +771,79 @@ final class PreviewFrames: ObservableObject {
 
 struct CameraPreview: View {
     @ObservedObject var frames: PreviewFrames
+    var aspect: PrompterAspect = .original
+    var framing: Double = 0
     var body: some View {
         if let img = frames.image {
-            Image(decorative: img, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            GeometryReader { g in
+                let iw = CGFloat(img.width), ih = CGFloat(img.height)
+                let k = min(g.size.width / iw, g.size.height / ih)
+                let shown = CGRect(x: (g.size.width - iw * k) / 2, y: (g.size.height - ih * k) / 2, width: iw * k, height: ih * k)
+                // El recorte se calcula en coordenadas de imagen (y hacia arriba) y se pasa a la vista
+                let c = PrompterFrame.crop(CGRect(x: 0, y: 0, width: iw, height: ih), aspect: aspect, framing: framing)
+                let cv = CGRect(x: shown.minX + c.minX * k, y: shown.minY + (ih - c.maxY) * k, width: c.width * k, height: c.height * k)
+                ZStack {
+                    Image(decorative: img, scale: 1).resizable().interpolation(.high).frame(width: shown.width, height: shown.height)
+                        .position(x: shown.midX, y: shown.midY)
+                    if aspect != .original {
+                        Path { p in p.addRect(shown); p.addRect(cv) }
+                            .fill(Color.black.opacity(0.6), style: FillStyle(eoFill: true))
+                        Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 1).frame(width: cv.width, height: cv.height).position(x: cv.midX, y: cv.midY)
+                    }
+                }
+            }
         } else {
             Color.black
         }
+    }
+}
+
+// MARK: - Formato: horizontal, vertical, cuadrado… (encuadre sobre la imagen completa)
+
+enum PrompterAspect: String, CaseIterable, Identifiable {
+    case original, wide, vertical, square, portrait, classic
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .original: return "Original (toda la imagen)"
+        case .wide: return "Horizontal 16:9 (YouTube)"
+        case .vertical: return "Vertical 9:16 (Reels, TikTok, historias)"
+        case .square: return "Cuadrado 1:1"
+        case .portrait: return "Retrato 4:5 (publicación de Instagram)"
+        case .classic: return "Horizontal 4:3"
+        }
+    }
+    var ratio: CGFloat? {
+        switch self {
+        case .original: return nil
+        case .wide: return 16.0 / 9
+        case .vertical: return 9.0 / 16
+        case .square: return 1
+        case .portrait: return 4.0 / 5
+        case .classic: return 4.0 / 3
+        }
+    }
+}
+
+enum PrompterFrame {
+    static func rotate(_ img: CIImage, _ deg: Int) -> CIImage {
+        guard deg != 0 else { return img }
+        let r = img.oriented(deg > 0 ? .right : .left)
+        return r.transformed(by: CGAffineTransform(translationX: -r.extent.minX, y: -r.extent.minY))
+    }
+
+    /// Zona que se queda (lo más grande posible con esa proporción), desplazada según el encuadre. Medidas pares.
+    static func crop(_ ext: CGRect, aspect: PrompterAspect, framing: Double) -> CGRect {
+        guard let ratio = aspect.ratio, ext.width > 0, ext.height > 0 else {
+            return CGRect(x: ext.minX, y: ext.minY, width: floor(ext.width / 2) * 2, height: floor(ext.height / 2) * 2)
+        }
+        var w = ext.width, h = ext.height
+        if w / h > ratio { w = h * ratio } else { h = w / ratio }
+        w = floor(w / 2) * 2; h = floor(h / 2) * 2
+        let f = CGFloat(max(-1, min(1, framing)))
+        let x = ext.minX + (ext.width - w) / 2 * (1 + f)
+        let y = ext.minY + (ext.height - h) / 2 * (1 - f)
+        return CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
     }
 }
 
@@ -809,6 +851,7 @@ struct CameraPreview: View {
 
 enum PrompterExporter {
     static func export(take url: URL, to out: URL, format: ExportFormat, filter: String, strength: Double,
+                       aspect: PrompterAspect = .original, rotation: Int = 0, framing: Double = 0,
                        progress: @escaping (Double) -> Void, done: @escaping (String?) -> Void) {
         let asset = AVURLAsset(url: url)
         guard let s = AVAssetExportSession(asset: asset, presetName: format.preset) else {
@@ -818,14 +861,24 @@ enum PrompterExporter {
         s.outputURL = out
         s.outputFileType = format.fileType
         s.shouldOptimizeForNetworkUse = format != .prores
-        if filter != "Neutro" {
-            let (cfg, _) = ColorStudioConfig.recipe(filter)
-            s.videoComposition = AVMutableVideoComposition(asset: asset) { req in
-                let img = req.sourceImage.clampedToExtent()
-                let r = ColorStudio.render(img, ext: req.sourceImage.extent, config: cfg, t: req.compositionTime.seconds,
-                                           strength: strength, creative: 1).cropped(to: req.sourceImage.extent)
-                req.finish(with: r, context: ANKCompositor.ciContext)
+        if filter != "Neutro" || aspect != .original || rotation != 0 {
+            let cfg: ColorStudioConfig? = filter != "Neutro" ? ColorStudioConfig.recipe(filter).0 : nil
+            let comp = AVMutableVideoComposition(asset: asset) { req in
+                // Girar → encuadrar → llevar al origen → filtro
+                let rot = PrompterFrame.rotate(req.sourceImage, rotation)
+                let crop = PrompterFrame.crop(rot.extent, aspect: aspect, framing: framing)
+                var img = rot.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+                let ext = CGRect(origin: .zero, size: crop.size)
+                if let cfg {
+                    img = ColorStudio.render(img.clampedToExtent(), ext: ext, config: cfg, t: req.compositionTime.seconds,
+                                             strength: strength, creative: 1).cropped(to: ext)
+                }
+                req.finish(with: img, context: ANKCompositor.ciContext)
             }
+            let natural = comp.renderSize
+            let rotated = rotation != 0 ? CGSize(width: natural.height, height: natural.width) : natural
+            comp.renderSize = PrompterFrame.crop(CGRect(origin: .zero, size: rotated), aspect: aspect, framing: framing).size
+            s.videoComposition = comp
         }
         let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in progress(Double(s.progress)) }
         s.exportAsynchronously {
@@ -847,6 +900,10 @@ struct PrompterExportSheet: View {
     @State private var fmt: ExportFormat = .h264
     @State private var filter = "Neutro"
     @State private var strength = 1.0
+    @State private var aspect: PrompterAspect = .original
+    @State private var rotation = 0
+    @State private var framing = 0.0
+    @State private var size = CGSize.zero
     @State private var progress: Double?
 
     var body: some View {
@@ -855,6 +912,16 @@ struct PrompterExportSheet: View {
             Text(take.url.deletingPathExtension().lastPathComponent).foregroundStyle(.secondary)
             Picker("Formato", selection: $fmt) { ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.radioGroup)
+            Picker("Formato de imagen", selection: $aspect) { ForEach(PrompterAspect.allCases) { Text($0.name).tag($0) } }
+            Picker("Giro", selection: $rotation) { Text("Sin girar").tag(0); Text("90° derecha").tag(90); Text("90° izquierda").tag(-90) }
+            if aspect != .original {
+                HStack { Text("Encuadre").font(.caption); Slider(value: $framing, in: -1...1) }
+            }
+            if size != .zero {
+                let r = PrompterFrame.crop(CGRect(origin: .zero, size: rotation != 0 ? CGSize(width: size.height, height: size.width) : size),
+                                           aspect: aspect, framing: framing)
+                Text("Salida: \(Int(r.width)) × \(Int(r.height)) px").font(.caption).foregroundStyle(.secondary)
+            }
             Picker("Filtro", selection: $filter) { ForEach(ColorStudioConfig.recipeNames, id: \.self) { Text($0).tag($0) } }
             if filter != "Neutro" {
                 HStack { Text("Intensidad"); Slider(value: $strength, in: 0...1); Text("\(Int(strength * 100)) %").monospacedDigit().frame(width: 44) }
@@ -870,7 +937,16 @@ struct PrompterExportSheet: View {
         }
         .padding(20)
         .frame(width: 480)
-        .onAppear { filter = p.filterName; strength = p.filterStrength }
+        .onAppear {
+            filter = p.filterName; strength = p.filterStrength
+            aspect = p.aspect; rotation = p.rotation; framing = p.framing
+            Task {
+                let a = AVURLAsset(url: take.url)
+                if let t = try? await a.loadTracks(withMediaType: .video).first, let n = try? await t.load(.naturalSize) {
+                    size = CGSize(width: abs(n.width), height: abs(n.height))
+                }
+            }
+        }
     }
 
     private func run() {
@@ -880,6 +956,7 @@ struct PrompterExportSheet: View {
         guard sp.runModal() == .OK, let out = sp.url else { return }
         progress = 0
         PrompterExporter.export(take: take.url, to: out, format: fmt, filter: filter, strength: strength,
+                                aspect: aspect, rotation: rotation, framing: framing,
                                 progress: { v in DispatchQueue.main.async { progress = v } }) { err in
             progress = nil
             if let err { p.message = "No se pudo exportar: \(err)" } else {
@@ -932,11 +1009,9 @@ final class LightRing {
                                height: (vf.maxY - topInset) - max(vf.minY, sf.minY + b))
                 if r.width > 600 && r.height > 400 && main.frame != r { main.setFrame(r, display: true, animate: false) }
             }
-            p.placePanel()
         } else {
             window?.orderOut(nil)
             if let f = savedFrame { main.setFrame(f, display: true, animate: true); savedFrame = nil }
-            p.placePanel()
         }
     }
 }
@@ -977,11 +1052,43 @@ struct PrompterWorkspace: View {
     @ObservedObject var p: Prompter
     private let panelColor = Color(red: 0.157, green: 0.165, blue: 0.18)
 
+    @State private var dragStart: Double?
+
     var body: some View {
+        VStack(spacing: 0) {
+            if p.showPanel {
+                // Texto arriba, justo debajo de la cámara (dentro del programa)
+                GeometryReader { g in
+                    PrompterPanelView(p: p)
+                        .frame(width: g.size.width * p.columnWidth)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(height: p.stripHeight)
+                .background(Color.black)
+                ZStack {
+                    Rectangle().fill(Color(white: 0.22))
+                    Capsule().fill(Color.white.opacity(0.5)).frame(width: 40, height: 4)
+                }
+                .frame(height: 8)
+                .onHover { h in if h { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+                .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                    if dragStart == nil { dragStart = p.stripHeight }
+                    p.stripHeight = max(100, min(800, (dragStart ?? 240) + v.translation.height))
+                }.onEnded { _ in dragStart = nil })
+                .help("Arrastra para hacer el texto más alto o más bajo")
+            }
+            mainArea
+        }
+        .onAppear { p.appear() }
+        .onDisappear { p.disappear() }
+        .sheet(item: $p.exportTake) { t in PrompterExportSheet(p: p, take: t) }
+    }
+
+    private var mainArea: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 ZStack {
-                    CameraPreview(frames: p.preview)
+                    CameraPreview(frames: p.preview, aspect: p.aspect, framing: p.framing)
                     if !p.cameraReady {
                         VStack(spacing: 10) {
                             Image(systemName: "iphone.gen3.radiowaves.left.and.right").font(.system(size: 44, weight: .light))
@@ -1016,9 +1123,6 @@ struct PrompterWorkspace: View {
             Divider()
             sidebar.frame(width: 340).background(panelColor)
         }
-        .onAppear { p.appear() }
-        .onDisappear { p.disappear() }
-        .sheet(item: $p.exportTake) { t in PrompterExportSheet(p: p, take: t) }
     }
 
     private var controls: some View {
@@ -1075,11 +1179,20 @@ struct PrompterWorkspace: View {
                 Toggle("Espejo (para cristal de teleprompter)", isOn: $p.mirror)
                 Stepper("Cuenta atrás: \(p.countdownSeconds) s", value: $p.countdownSeconds, in: 0...10)
 
-                Text("TEXTO BAJO LA CÁMARA").font(.caption.bold()).foregroundStyle(.secondary)
+                Text("TEXTO DEL TELEPROMPTER").font(.caption.bold()).foregroundStyle(.secondary)
                 Toggle("Mostrar", isOn: $p.showPanel)
-                HStack { Text("Ancho").font(.caption); Slider(value: $p.columnWidth, in: 0.2...0.9) }
-                HStack { Text("Alto").font(.caption); Slider(value: $p.panelHeight, in: 0.15...0.8) }
-                Button("Volver a ponerlo bajo la cámara") { p.placePanel() }.font(.caption)
+                HStack { Text("Ancho").font(.caption); Slider(value: $p.columnWidth, in: 0.2...1) }
+                HStack { Text("Alto").font(.caption); Slider(value: $p.stripHeight, in: 120...700) }
+                Text("También puedes cambiar el alto arrastrando la barra de debajo del texto.").font(.caption2).foregroundStyle(.secondary)
+
+                Text("FORMATO DE LA TOMA").font(.caption.bold()).foregroundStyle(.secondary)
+                Picker("", selection: $p.aspect) { ForEach(PrompterAspect.allCases) { Text($0.name).tag($0) } }.labelsHidden()
+                Picker("Giro", selection: $p.rotation) { Text("Sin girar").tag(0); Text("90° derecha").tag(90); Text("90° izquierda").tag(-90) }
+                if p.aspect != .original {
+                    HStack { Text("Encuadre").font(.caption); Slider(value: $p.framing, in: -1...1) }
+                }
+                Text("La cámara graba la imagen completa y el formato se aplica al exportar (puedes cambiarlo después). Si pones el iPhone en vertical, usa «Giro».")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
                 Text("CÁMARA Y SONIDO").font(.caption.bold()).foregroundStyle(.secondary)
                 Picker("Cámara", selection: Binding(get: { p.videoID ?? "" }, set: { p.videoID = $0 })) {

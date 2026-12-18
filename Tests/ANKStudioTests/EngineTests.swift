@@ -1690,4 +1690,28 @@ final class EngineTests: XCTestCase {
             XCTAssertEqual(size.width, 640)
         }
     }
+
+    func testPrompterVerticalAndRotation() async throws {
+        let full = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        XCTAssertEqual(PrompterFrame.crop(full, aspect: .vertical, framing: 0), CGRect(x: 1313, y: 0, width: 1214, height: 2160))
+        XCTAssertEqual(PrompterFrame.crop(full, aspect: .square, framing: -1).minX, 0)
+        XCTAssertEqual(PrompterFrame.crop(full, aspect: .wide, framing: 0).size, CGSize(width: 3840, height: 2160))
+        let src = FileManager.default.temporaryDirectory.appendingPathComponent("toma-v-\(UUID().uuidString).mov")
+        try await EngineTests.makeVideo(src, w: 640, h: 360, seconds: 1, fps: 30, top: (200, 60, 60), bottom: (60, 60, 200))
+        for (aspect, rot, expect) in [(PrompterAspect.vertical, 0, CGSize(width: 202, height: 360)),
+                                      (PrompterAspect.original, 90, CGSize(width: 360, height: 640)),
+                                      (PrompterAspect.portrait, 0, CGSize(width: 288, height: 360))] {
+            let out = FileManager.default.temporaryDirectory.appendingPathComponent("v-\(UUID().uuidString).mp4")
+            let err: String? = await withCheckedContinuation { c in
+                DispatchQueue.main.async {
+                    PrompterExporter.export(take: src, to: out, format: .h264, filter: "Neutro", strength: 1, aspect: aspect, rotation: rot,
+                                            framing: 0, progress: { _ in }) { c.resume(returning: $0) }
+                }
+            }
+            XCTAssertNil(err)
+            let tr = try await AVURLAsset(url: out).loadTracks(withMediaType: .video)
+            let size = try await tr.first!.load(.naturalSize)
+            XCTAssertEqual(size, expect, "\(aspect.rawValue) \(rot)")
+        }
+    }
 }

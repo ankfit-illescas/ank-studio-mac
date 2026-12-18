@@ -128,6 +128,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Antes de salir: avisa si hay proyectos sin guardar o una grabación en curso.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { UnsavedGuard.canQuit() ? .terminateNow : .terminateCancel }
+    }
 }
 
 enum Workspace: String, CaseIterable, Identifiable {
@@ -187,6 +192,61 @@ struct RootView: View {
             case .prompter:
                 PrompterWorkspace(p: Prompter.shared)
             }
+        }
+    }
+}
+
+
+@MainActor
+enum UnsavedGuard {
+    static func pending() -> [String] {
+        var out: [String] = []
+        let p = Project.shared
+        if p.unsaved && (!p.clips.isEmpty || !p.media.isEmpty) {
+            out.append("Vídeo: «\(p.fileURL?.deletingPathExtension().lastPathComponent ?? "Proyecto sin título")»")
+        }
+        for d in ImageStudio.shared.docs where d.dirty { out.append("Fotos y diseño: «\(d.name)»") }
+        return out
+    }
+
+    static func canQuit() -> Bool {
+        if Prompter.shared.recording {
+            let a = NSAlert()
+            a.messageText = "Hay una grabación en curso"
+            a.informativeText = "Para la grabación en el Teleprompter antes de salir para que la toma se guarde bien."
+            a.addButton(withTitle: "Parar y no salir")
+            a.addButton(withTitle: "Cancelar")
+            if a.runModal() == .alertFirstButtonReturn { Prompter.shared.stop() }
+            return false
+        }
+        let list = pending()
+        guard !list.isEmpty else { return true }
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = list.count == 1 ? "Tienes un proyecto sin guardar" : "Tienes \(list.count) proyectos sin guardar"
+        a.informativeText = list.joined(separator: "\n") + "\n\nSi sales sin guardar, perderás los cambios."
+        a.addButton(withTitle: "Guardar todo")
+        a.addButton(withTitle: "Salir sin guardar")
+        a.addButton(withTitle: "Cancelar")
+        switch a.runModal() {
+        case .alertFirstButtonReturn:
+            let p = Project.shared
+            if p.unsaved && (!p.clips.isEmpty || !p.media.isEmpty) {
+                p.workspace = .video
+                p.save(as: false)
+                if p.unsaved { return false }
+            }
+            let st = ImageStudio.shared
+            for d in st.docs where d.dirty {
+                st.activeDocID = d.id
+                st.save(as: false)
+                if d.dirty { return false }
+            }
+            return true
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
         }
     }
 }
