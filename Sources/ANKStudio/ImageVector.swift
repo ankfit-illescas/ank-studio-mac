@@ -5,7 +5,7 @@ import CoreText
 
 // MARK: - Image Studio · capas de texto y de forma (editables hasta rasterizarlas)
 
-struct RGBA: Codable, Equatable {
+struct ImgRGBA: Codable, Equatable {
     var r: Double, g: Double, b: Double, a: Double
     init(r: Double, g: Double, b: Double, a: Double) { self.r = r; self.g = g; self.b = b; self.a = a }
     init(_ c: NSColor) {
@@ -20,7 +20,7 @@ struct TextSpec: Codable, Equatable {
     var text: String
     var font: String            // nombre PostScript
     var size: Double            // píxeles
-    var color: RGBA
+    var color: ImgRGBA
     var align: Int = 0          // 0 izquierda · 1 centro · 2 derecha
     var tracking: Double = 0    // milésimas de eme, como Photoshop
     var leading: Double = 1.2   // interlineado (× tamaño)
@@ -44,8 +44,8 @@ enum ShapeKind: String, Codable, CaseIterable, Identifiable {
 struct ShapeSpec: Codable, Equatable {
     var kind: ShapeKind
     var x: Double, y: Double, w: Double, h: Double   // capa, y hacia abajo (en la línea, w/h pueden ser negativos)
-    var fill: RGBA?
-    var stroke: RGBA?
+    var fill: ImgRGBA?
+    var stroke: ImgRGBA?
     var strokeWidth: Double = 0
     var radius: Double = 0
     var sides: Int = 6

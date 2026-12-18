@@ -627,7 +627,7 @@ final class ImageStudio: ObservableObject {
     }
 
     func addSwatch(_ c: NSColor) {
-        let h = RGBA(c)
+        let h = ImgRGBA(c)
         let hex = String(format: "#%02X%02X%02X", Int(h.r * 255), Int(h.g * 255), Int(h.b * 255))
         swatches.removeAll { $0 == hex }
         swatches.insert(hex, at: 0)
@@ -642,7 +642,7 @@ final class ImageStudio: ObservableObject {
     // MARK: Texto y formas
 
     func textSpec(at p: CGPoint) -> TextSpec {
-        TextSpec(text: "", font: textFont, size: textSize, color: RGBA(fg), align: textAlign, tracking: textTracking, leading: textLeading,
+        TextSpec(text: "", font: textFont, size: textSize, color: ImgRGBA(fg), align: textAlign, tracking: textTracking, leading: textLeading,
                  x: Double(p.x), y: Double(p.y))
     }
 
@@ -656,13 +656,13 @@ final class ImageStudio: ObservableObject {
 
     func applyTextColor() {
         guard !editingText, let d = doc, let l = d.active, var t = l.kind.text, tool == .text else { return }
-        t.color = RGBA(fg)
+        t.color = ImgRGBA(fg)
         d.updateKind(l.id, .text(t), label: "Color del texto")
     }
 
     func shapeSpec(kind: ShapeKind, rect: CGRect) -> ShapeSpec {
         ShapeSpec(kind: kind, x: Double(rect.minX), y: Double(rect.minY), w: Double(rect.width), h: Double(rect.height),
-                  fill: shapeFillOn || kind == .line ? RGBA(fg) : nil, stroke: shapeStrokeOn ? RGBA(shapeStroke) : nil,
+                  fill: shapeFillOn || kind == .line ? ImgRGBA(fg) : nil, stroke: shapeStrokeOn ? ImgRGBA(shapeStroke) : nil,
                   strokeWidth: shapeStrokeWidth, radius: shapeRadius, sides: shapeSides)
     }
 
@@ -671,9 +671,9 @@ final class ImageStudio: ObservableObject {
     func applyShapeOptions(fillColor: Bool = false) {
         guard tool.isShape, let d = doc, let l = d.active, var sh = l.kind.shape else { return }
         let old = sh
-        if sh.kind != .line { sh.fill = shapeFillOn ? (fillColor ? RGBA(fg) : (sh.fill ?? RGBA(fg))) : nil }
-        else if fillColor { sh.fill = RGBA(fg) }
-        sh.stroke = shapeStrokeOn ? RGBA(shapeStroke) : nil
+        if sh.kind != .line { sh.fill = shapeFillOn ? (fillColor ? ImgRGBA(fg) : (sh.fill ?? ImgRGBA(fg))) : nil }
+        else if fillColor { sh.fill = ImgRGBA(fg) }
+        sh.stroke = shapeStrokeOn ? ImgRGBA(shapeStroke) : nil
         sh.strokeWidth = shapeStrokeWidth; sh.radius = shapeRadius; sh.sides = shapeSides
         guard sh != old else { return }
         d.beginLayerEdit()
@@ -1665,7 +1665,7 @@ extension ImageCanvasView {
         guard textView != nil, var t = textSpec else { return }
         let old = t
         t.font = studio.textFont; t.size = studio.textSize; t.align = studio.textAlign; t.tracking = studio.textTracking
-        t.leading = studio.textLeading; t.color = RGBA(studio.fg)
+        t.leading = studio.textLeading; t.color = ImgRGBA(studio.fg)
         guard t != old else { return }
         textSpec = t
         styleTextView()

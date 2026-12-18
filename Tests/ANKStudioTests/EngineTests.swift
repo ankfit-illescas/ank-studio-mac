@@ -1526,7 +1526,7 @@ final class EngineTests: XCTestCase {
     @MainActor
     func testTextAndShapeLayers() throws {
         let d = ImageDoc(name: "V", width: 300, height: 120, background: CGColor(gray: 1, alpha: 1))
-        let spec = TextSpec(text: "HOLA", font: "Helvetica-Bold", size: 60, color: RGBA(r: 1, g: 0, b: 0, a: 1), x: 20, y: 20)
+        let spec = TextSpec(text: "HOLA", font: "Helvetica-Bold", size: 60, color: ImgRGBA(r: 1, g: 0, b: 0, a: 1), x: 20, y: 20)
         let t = d.addVectorLayer(.text(spec), name: "HOLA")
         let b = LayerRender.textBounds(spec)
         XCTAssertGreaterThan(b.width, 100); XCTAssertGreaterThan(b.height, 50)
@@ -1543,7 +1543,7 @@ final class EngineTests: XCTestCase {
         d.undo()
         XCTAssertEqual(t.kind.text?.text, "HOLA")
         // Forma: rectángulo azul con esquinas
-        let sh = ShapeSpec(kind: .rect, x: 200, y: 20, w: 80, h: 80, fill: RGBA(r: 0, g: 0, b: 1, a: 1), stroke: nil, radius: 20)
+        let sh = ShapeSpec(kind: .rect, x: 200, y: 20, w: 80, h: 80, fill: ImgRGBA(r: 0, g: 0, b: 1, a: 1), stroke: nil, radius: 20)
         let sl = d.addVectorLayer(.shape(sh), name: "Rectángulo")
         XCTAssertGreaterThan(px(d, 240, 60).2, 240)
         XCTAssertEqual(px(d, 201, 21).2, 255, "esquina redondeada vacía (fondo blanco)")
@@ -1612,8 +1612,8 @@ final class EngineTests: XCTestCase {
         let d = ImageDoc(name: "E", width: 200, height: 100, background: nil)
         let l = d.layers[0]
         l.pixels.setFillColor(CGColor(srgbRed: 0.2, green: 0.4, blue: 0.9, alpha: 1)); l.pixels.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
-        var o = ExportOptions()
-        for f in ExportFormat.available where f != .psd {
+        var o = ImgExportOptions()
+        for f in ImgExportFormat.available where f != .psd {
             o.format = f
             let data = try d.exportData(o)
             XCTAssertGreaterThan(data.count, 50, f.name)
@@ -1630,7 +1630,7 @@ final class EngineTests: XCTestCase {
         o.format = .png; o.scale = 0.5
         let half = try d.exportData(o)
         XCTAssertEqual(CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(half as CFData, nil)!, 0, nil)?.width, 100)
-        XCTAssertTrue(ExportFormat.available.contains(.png) && ExportFormat.available.contains(.jpeg) && ExportFormat.available.contains(.tiff))
+        XCTAssertTrue(ImgExportFormat.available.contains(.png) && ImgExportFormat.available.contains(.jpeg) && ImgExportFormat.available.contains(.tiff))
     }
 
     @MainActor

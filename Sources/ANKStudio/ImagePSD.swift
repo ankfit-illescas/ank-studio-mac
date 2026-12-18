@@ -99,7 +99,7 @@ enum PSD {
         return out
     }
 
-    /// Planos R, G, B, A sin premultiplicar de una zona de un contexto RGBA premultiplicado.
+    /// Planos R, G, B, A sin premultiplicar de una zona de un contexto ImgRGBA premultiplicado.
     static func planes(_ ctx: CGContext, _ r: IRect) -> [[UInt8]] {
         let n = r.w * r.h
         var R = [UInt8](repeating: 0, count: n), G = R, B = R, A = R
@@ -372,7 +372,7 @@ extension ImageDoc {
 
 // MARK: - Exportar como (mismos formatos que Photoshop)
 
-enum ExportFormat: String, CaseIterable, Identifiable {
+enum ImgExportFormat: String, CaseIterable, Identifiable {
     case png, jpeg, gif, tiff, bmp, heic, webp, pdf, psd
     var id: String { rawValue }
     var name: String {
@@ -408,14 +408,14 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     var scalable: Bool { self != .psd }
 
     /// Formatos que este Mac sabe escribir.
-    static var available: [ExportFormat] {
+    static var available: [ImgExportFormat] {
         let ids = (CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? []
         return allCases.filter { $0 == .pdf || $0 == .psd || ids.contains($0.uti) }
     }
 }
 
-struct ExportOptions {
-    var format: ExportFormat = .png
+struct ImgExportOptions {
+    var format: ImgExportFormat = .png
     var quality: Double = 90        // 0…100, como «Exportar como» de Photoshop
     var scale: Double = 1
     var transparency = true
@@ -424,7 +424,7 @@ struct ExportOptions {
 
 extension ImageDoc {
     /// Imagen combinada escalada (Lanczos, como el remuestreo de calidad de Photoshop).
-    func exportImage(_ o: ExportOptions) -> CGImage? {
+    func exportImage(_ o: ImgExportOptions) -> CGImage? {
         let keepAlpha = o.transparency && o.format.supportsAlpha
         guard let img = composite(flattenOn: keepAlpha ? nil : o.matte) else { return nil }
         guard abs(o.scale - 1) > 0.0001 else { return img }
@@ -433,7 +433,7 @@ extension ImageDoc {
         return ANKCompositor.ciContext.createCGImage(ci, from: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8, colorSpace: Img.srgb)
     }
 
-    func exportData(_ o: ExportOptions) throws -> Data {
+    func exportData(_ o: ImgExportOptions) throws -> Data {
         if o.format == .psd { return try psdData() }
         guard let img = exportImage(o) else { throw LoadError(errorDescription: "imagen vacía") }
         if o.format == .pdf {

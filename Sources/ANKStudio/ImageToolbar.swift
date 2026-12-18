@@ -451,7 +451,7 @@ struct TabDrop: DropDelegate {
 struct ExportSheet: View {
     @ObservedObject var s: ImageStudio
     @ObservedObject var d: ImageDoc
-    @State private var o = ExportOptions()
+    @State private var o = ImgExportOptions()
     @State private var preview: NSImage?
     @State private var bytes: Int?
     @State private var working = false
@@ -474,7 +474,7 @@ struct ExportSheet: View {
             }
             VStack(alignment: .leading, spacing: 12) {
                 Text("Exportar como").font(.title3.bold())
-                Picker("Formato", selection: $o.format) { ForEach(ExportFormat.available) { Text($0.name).tag($0) } }
+                Picker("Formato", selection: $o.format) { ForEach(ImgExportFormat.available) { Text($0.name).tag($0) } }
                 if o.format.hasQuality {
                     VStack(alignment: .leading) {
                         HStack { Text("Calidad"); Spacer(); Text("\(Int(o.quality)) %").monospacedDigit() }
