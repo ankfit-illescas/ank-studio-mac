@@ -163,6 +163,9 @@ final class ImgLayer: Identifiable {
     var pixels: CGContext
     var mask: CGContext?
     var maskEnabled = true
+    /// Píxeles, texto o forma (texto y forma se vuelven a dibujar desde su descripción).
+    var kind: LayerKind = .raster
+    var isRaster: Bool { if case .raster = kind { return true }; return false }
 
     init(id: UUID = UUID(), name: String, width: Int, height: Int) {
         self.id = id
@@ -183,15 +186,16 @@ struct LayerState {
     let mask: CGContext?
     let maskEnabled: Bool
     let pixels: CGContext
+    let kind: LayerKind
 
     init(_ l: ImgLayer) {
         layer = l; name = l.name; visible = l.visible; opacity = l.opacity; blend = l.blend; locked = l.locked
-        offset = l.offset; mask = l.mask; maskEnabled = l.maskEnabled; pixels = l.pixels
+        offset = l.offset; mask = l.mask; maskEnabled = l.maskEnabled; pixels = l.pixels; kind = l.kind
     }
 
     func restore() -> ImgLayer {
         layer.name = name; layer.visible = visible; layer.opacity = opacity; layer.blend = blend; layer.locked = locked
-        layer.offset = offset; layer.mask = mask; layer.maskEnabled = maskEnabled; layer.pixels = pixels
+        layer.offset = offset; layer.mask = mask; layer.maskEnabled = maskEnabled; layer.pixels = pixels; layer.kind = kind
         return layer
     }
 }
@@ -278,6 +282,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         }
         layers = [bg]
         activeID = bg.id
+        setHistorySource()
     }
 
     var active: ImgLayer? { layers.first { $0.id == activeID } }
@@ -308,6 +313,7 @@ final class ImageDoc: ObservableObject, Identifiable {
     private func apply(_ e: HistEntry, forward: Bool) {
         switch e {
         case .region(let lid, let isMask, let r, let before, let after, _):
+            if lid == quickMaskID { if let q = quickMask { Img.write(q, r, forward ? after : before) }; return }
             guard let l = layers.first(where: { $0.id == lid }) ?? allKnownLayers[lid] else { return }
             if isMask { if let m = l.mask { Img.write(m, r, forward ? after : before) } } else { Img.write(l.pixels, r, forward ? after : before) }
         case .structure(let b, let a, let ab, let aa, _):
@@ -393,6 +399,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         c.pixels = Img.copy(l.pixels)
         c.mask = l.mask.map(Img.copy)
         c.maskEnabled = l.maskEnabled; c.opacity = l.opacity; c.blend = l.blend; c.offset = l.offset; c.visible = l.visible
+        c.kind = l.kind
         structureChange("Duplicar capa") {
             layers.insert(c, at: i + 1)
             activeID = c.id
@@ -465,6 +472,7 @@ final class ImageDoc: ObservableObject, Identifiable {
             tmp.draw(ts.floating, in: full)
             return tmp.makeImage()
         }
+        if let s = stroke, s.layer === l, s.kind == .smudge { return s.buffer.makeImage() }
         if let s = stroke, s.layer === l, !s.onMask, let si = s.buffer.makeImage(), let base = l.pixels.makeImage() {
             let tmp = Img.rgba(width, height)
             let full = CGRect(x: 0, y: 0, width: width, height: height)
@@ -490,14 +498,14 @@ final class ImageDoc: ObservableObject, Identifiable {
         return m.makeImage()
     }
 
-    func composite(flattenOn background: CGColor? = nil) -> CGImage? {
+    func composite(flattenOn background: CGColor? = nil, display: Bool = false) -> CGImage? {
         let ctx = Img.rgba(width, height)
         let full = CGRect(x: 0, y: 0, width: width, height: height)
         if let background {
             ctx.setFillColor(background)
             ctx.fill(full)
         }
-        for l in layers where l.visible {
+        for l in layers where l.visible && !(display && l.id == hiddenWhileEditing) {
             guard let img = layerImage(l) else { continue }
             ctx.saveGState()
             ctx.setAlpha(CGFloat(l.opacity))
@@ -507,6 +515,7 @@ final class ImageDoc: ObservableObject, Identifiable {
             ctx.draw(img, in: r)
             ctx.restoreGState()
         }
+        if display { drawQuickMaskOverlay(ctx) }
         return ctx.makeImage()
     }
 
@@ -600,7 +609,7 @@ final class ImageDoc: ObservableObject, Identifiable {
 
     /// Borra (o rellena) la selección en la capa activa.
     func fillSelection(_ color: CGColor?) {
-        guard let l = active, !l.locked else { return }
+        guard let l = active, !l.locked, l.isRaster || (editingMask && l.mask != nil) else { return }
         let target = editingMask ? (l.mask ?? l.pixels) : l.pixels
         let r = IRect(x: 0, y: 0, w: width, h: height)
         let before = Img.read(target, r)
@@ -623,7 +632,7 @@ final class ImageDoc: ObservableObject, Identifiable {
 
     // MARK: Pincel (impresiones interpoladas por distancia)
 
-    enum StrokeKind { case paint, erase, clone, heal }
+    enum StrokeKind { case paint, erase, clone, heal, pencil, history, blur, sharpen, smudge, dodge, burn, sponge }
 
     final class Stroke {
         let layer: ImgLayer
@@ -633,6 +642,8 @@ final class ImageDoc: ObservableObject, Identifiable {
         var sample: CGImage?          // tampón: imagen de origen (documento)
         var sampleOffset = CGPoint.zero
         var dabMask: CGImage?
+        var quickTarget: CGContext?    // máscara rápida
+        var prevDab: CGPoint?          // dedo: impresión anterior
         let settings: BrushSettings
         let color: CGColor
         let buffer: CGContext
@@ -646,6 +657,13 @@ final class ImageDoc: ObservableObject, Identifiable {
     }
 
     var stroke: Stroke?
+    // Máscara rápida (gris: blanco = seleccionado) y su identificador para el historial
+    var quickMask: CGContext?
+    let quickMaskID = UUID()
+    // Origen del pincel de historia (estado al abrir o el fijado a mano)
+    var historySource: [UUID: CGImage] = [:]
+    // Capa de texto que se está escribiendo (no se dibuja en el lienzo mientras tanto)
+    var hiddenWhileEditing: UUID?
     // Transformación libre en curso (⌘T)
     var transformSession: TransformSession?
     // Tampón de clonar
@@ -657,8 +675,9 @@ final class ImageDoc: ObservableObject, Identifiable {
     @discardableResult
     func beginStroke(at p: CGPoint, color: CGColor, settings: BrushSettings, erase: Bool,
                      kind: StrokeKind = .paint, sample: CGImage? = nil, sampleOffset: CGPoint = .zero) -> Bool {
-        guard let l = active, !l.locked, l.visible else { return false }
-        let onMask = editingMask && l.mask != nil && kind == .paint
+        let quick = quickMask != nil && (kind == .paint || kind == .pencil || erase)
+        guard let l = active, quick || (!l.locked && l.visible && l.isRaster) else { return false }
+        let onMask = quick || (editingMask && l.mask != nil && (kind == .paint || kind == .pencil))
         // En la máscara: pincel = color en gris; borrador = negro (oculta)
         var c = color
         if onMask {
@@ -667,11 +686,17 @@ final class ImageDoc: ObservableObject, Identifiable {
             c = CGColor(srgbRed: g, green: g, blue: g, alpha: 1)
         }
         let buf = Img.rgba(width, height)
-        if let sel = selection?.image {
+        if kind == .smudge, let base = l.pixels.makeImage() {
+            buf.setBlendMode(.copy)
+            buf.draw(base, in: CGRect(x: 0, y: 0, width: width, height: height))
+            buf.setBlendMode(.normal)
+        }
+        if let sel = selection?.image, !quick {
             buf.clip(to: CGRect(x: 0, y: 0, width: width, height: height).offsetBy(dx: -l.offset.x, dy: l.offset.y), mask: sel)
         }
         let s = Stroke(layer: l, onMask: onMask, erase: erase && !onMask, settings: settings, color: c, buffer: buf, start: p)
         s.kind = erase ? .erase : kind
+        if quick { s.quickTarget = quickMask }
         s.sample = sample
         s.sampleOffset = sampleOffset
         stroke = s
@@ -701,7 +726,20 @@ final class ImageDoc: ObservableObject, Identifiable {
         let local = CGPoint(x: p.x - s.layer.offset.x, y: p.y - s.layer.offset.y)
         let r = max(0.5, s.settings.size / 2)
         let center = CGPoint(x: local.x, y: CGFloat(height) - local.y)
-        if s.kind == .clone, let sample = s.sample {
+        if s.kind == .smudge { smudgeDab(s, local: local, r: r); return }
+        if s.kind == .pencil {
+            let comps = s.color.converted(to: Img.srgb, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
+            s.buffer.saveGState()
+            s.buffer.setShouldAntialias(false)
+            s.buffer.setFillColor(CGColor(srgbRed: comps[0], green: comps[1], blue: comps[2], alpha: 1))
+            let d = max(1, (2 * r).rounded())
+            let rect = CGRect(x: (center.x - d / 2).rounded(), y: (center.y - d / 2).rounded(), width: d, height: d)
+            if d <= 2 { s.buffer.fill(rect) } else { s.buffer.fillEllipse(in: rect) }
+            s.buffer.restoreGState()
+            s.dirty = s.dirty.union(IRect(x: Int(local.x - r) - 2, y: Int(local.y - r) - 2, w: Int(2 * r) + 5, h: Int(2 * r) + 5))
+            return
+        }
+        if s.kind != .paint && s.kind != .erase && s.kind != .heal, let sample = s.sample {
             // Tampón: copia la muestra desplazada dentro de la huella del pincel
             if s.dabMask == nil { s.dabMask = Img.dabMask(radius: r, hardness: s.settings.hardness) }
             let dr = CGRect(x: center.x - CGFloat(r), y: center.y - CGFloat(r), width: CGFloat(2 * r), height: CGFloat(2 * r))
@@ -731,18 +769,23 @@ final class ImageDoc: ObservableObject, Identifiable {
         guard let s = stroke else { return }
         if s.kind == .heal { endHeal(s); return }
         stroke = nil
-        let target = s.onMask ? s.layer.mask! : s.layer.pixels
+        let target = s.quickTarget ?? (s.onMask ? s.layer.mask! : s.layer.pixels)
         let r = s.dirty.clamped(width, height)
         guard !r.isEmpty, let si = s.buffer.makeImage() else { revision += 1; return }
         let before = Img.read(target, r)
+        if s.kind == .smudge {
+            Img.write(target, r, Img.read(s.buffer, r))
+            push(.region(layer: s.layer.id, mask: false, rect: r, before: before, after: Img.read(target, r), label: "Dedo"))
+            return
+        }
         let full = CGRect(x: 0, y: 0, width: width, height: height)
         target.saveGState()
         target.setAlpha(CGFloat(s.settings.opacity))
         target.setBlendMode(s.erase ? .destinationOut : .normal)
         target.draw(si, in: full)
         target.restoreGState()
-        push(.region(layer: s.layer.id, mask: s.onMask, rect: r, before: before, after: Img.read(target, r),
-                     label: s.kind == .clone ? "Tampón de clonar" : (s.erase ? "Borrador" : (s.onMask ? "Pintar máscara" : "Pincel"))))
+        push(.region(layer: s.quickTarget != nil ? quickMaskID : s.layer.id, mask: s.onMask, rect: r, before: before,
+                     after: Img.read(target, r), label: s.quickTarget != nil ? "Máscara rápida" : strokeLabel(s)))
     }
 
     // MARK: Edición continua de propiedades (un solo paso de deshacer)
@@ -752,6 +795,9 @@ final class ImageDoc: ObservableObject, Identifiable {
     func beginLayerEdit() {
         if editBefore == nil { editBefore = layers.map(LayerState.init) }
     }
+
+    func cancelLayerEdit() { editBefore = nil }
+    var isEditingLayers: Bool { editBefore != nil }
 
     func endLayerEdit(_ label: String) {
         guard let b = editBefore else { return }
@@ -806,6 +852,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         var pixels: Data
         var mask: Data?
         var maskEnabled: Bool
+        var kind: LayerKind?
     }
 
     struct FileDoc: Codable {
@@ -824,7 +871,8 @@ final class ImageDoc: ObservableObject, Identifiable {
             guard let pi = l.pixels.makeImage(), let pd = Img.pngData(pi) else { throw LoadError(errorDescription: "no se pudo guardar la capa «\(l.name)»") }
             let md = l.mask?.makeImage().flatMap(Img.pngData)
             return FileLayer(id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, locked: l.locked,
-                             offsetX: l.offset.x, offsetY: l.offset.y, pixels: pd, mask: md, maskEnabled: l.maskEnabled)
+                             offsetX: l.offset.x, offsetY: l.offset.y, pixels: pd, mask: md, maskEnabled: l.maskEnabled,
+                             kind: l.isRaster ? nil : l.kind)
         }
         return try JSONEncoder().encode(FileDoc(name: name, width: width, height: height, dpi: dpi, active: activeID, layers: fl))
     }
@@ -857,6 +905,7 @@ final class ImageDoc: ObservableObject, Identifiable {
             let l = ImgLayer(id: fl.id, name: fl.name, width: f.width, height: f.height)
             l.visible = fl.visible; l.opacity = fl.opacity; l.blend = fl.blend; l.locked = fl.locked
             l.offset = CGPoint(x: fl.offsetX, y: fl.offsetY); l.maskEnabled = fl.maskEnabled
+            l.kind = fl.kind ?? .raster
             if let src = CGImageSourceCreateWithData(fl.pixels as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
                 l.pixels.setBlendMode(.copy)
                 l.pixels.draw(img, in: full)
@@ -871,6 +920,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         }
         doc.layers = ls
         doc.activeID = f.active ?? ls.last?.id
+        doc.setHistorySource()
         doc.fileURL = url
         doc.dirty = false
         return doc
@@ -880,6 +930,7 @@ final class ImageDoc: ObservableObject, Identifiable {
         guard let img = Img.loadImage(url) else { return nil }
         let doc = ImageDoc(name: url.deletingPathExtension().lastPathComponent, width: img.width, height: img.height, background: nil)
         doc.layers[0].pixels.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        doc.setHistorySource()
         doc.dirty = false
         return doc
     }

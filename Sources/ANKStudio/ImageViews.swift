@@ -6,26 +6,103 @@ import UniformTypeIdentifiers
 // MARK: - Image Studio · estado de la aplicación
 
 enum ImgTool: String, CaseIterable, Identifiable {
-    case move, marquee, ellipse, lasso, polyLasso, wand, crop, brush, clone, heal, eraser, bucket, gradient, eyedropper, hand, zoom
+    case move, marquee, ellipse, rowMarquee, colMarquee, lasso, polyLasso, wand, crop, eyedropper, heal, brush, pencil, clone,
+         historyBrush, eraser, magicEraser, gradient, bucket, blur, sharpen, smudge, dodge, burn, sponge, text,
+         rectShape, ellipseShape, lineShape, polygonShape, hand, zoom
     var id: String { rawValue }
     var name: String {
         switch self {
-        case .move: return "Mover (V)"
-        case .marquee: return "Marco rectangular (M)"
-        case .ellipse: return "Marco elíptico (M)"
-        case .lasso: return "Lazo (L)"
-        case .polyLasso: return "Lazo poligonal (⇧L)"
-        case .wand: return "Varita mágica (W)"
-        case .crop: return "Recortar (C)"
-        case .brush: return "Pincel (B)"
-        case .clone: return "Tampón de clonar (S)"
-        case .heal: return "Pincel corrector puntual (J)"
-        case .eraser: return "Borrador (E)"
-        case .bucket: return "Bote de pintura (G)"
-        case .gradient: return "Degradado (⇧G)"
-        case .eyedropper: return "Cuentagotas (I)"
-        case .hand: return "Mano (H · espacio)"
-        case .zoom: return "Zoom (Z)"
+        case .move: return "Mover"
+        case .marquee: return "Marco rectangular"
+        case .ellipse: return "Marco elíptico"
+        case .rowMarquee: return "Marco de fila única"
+        case .colMarquee: return "Marco de columna única"
+        case .lasso: return "Lazo"
+        case .polyLasso: return "Lazo poligonal"
+        case .wand: return "Varita mágica"
+        case .crop: return "Recortar"
+        case .eyedropper: return "Cuentagotas"
+        case .heal: return "Pincel corrector puntual"
+        case .brush: return "Pincel"
+        case .pencil: return "Lápiz"
+        case .clone: return "Tampón de clonar"
+        case .historyBrush: return "Pincel de historia"
+        case .eraser: return "Borrador"
+        case .magicEraser: return "Borrador mágico"
+        case .gradient: return "Degradado"
+        case .bucket: return "Bote de pintura"
+        case .blur: return "Desenfocar"
+        case .sharpen: return "Enfocar"
+        case .smudge: return "Dedo"
+        case .dodge: return "Sobreexponer"
+        case .burn: return "Subexponer"
+        case .sponge: return "Esponja"
+        case .text: return "Texto horizontal"
+        case .rectShape: return "Rectángulo"
+        case .ellipseShape: return "Elipse"
+        case .lineShape: return "Línea"
+        case .polygonShape: return "Polígono"
+        case .hand: return "Mano"
+        case .zoom: return "Zoom"
+        }
+    }
+    /// Para qué sirve, en una frase.
+    var help: String {
+        switch self {
+        case .move: return "Mueve la capa activa o lo seleccionado. Arrástralo fuera del lienzo hasta otra pestaña para llevarlo a otro proyecto."
+        case .marquee: return "Selecciona una zona rectangular. ⇧ cuadrado · ⌥ desde el centro."
+        case .ellipse: return "Selecciona una zona redonda u ovalada. ⇧ círculo · ⌥ desde el centro."
+        case .rowMarquee: return "Selecciona una fila de 1 píxel de alto en todo el ancho."
+        case .colMarquee: return "Selecciona una columna de 1 píxel de ancho en todo el alto."
+        case .lasso: return "Selecciona a mano alzada arrastrando alrededor de lo que quieras."
+        case .polyLasso: return "Selecciona con líneas rectas, clic a clic. Doble clic para cerrar."
+        case .wand: return "Selecciona de un clic las zonas de color parecido. Incluye Seleccionar sujeto y Eliminar fondo."
+        case .crop: return "Recorta la imagen. Elige proporción (1:1, 4:5, 9:16…) y pulsa Intro."
+        case .eyedropper: return "Toma un color de la imagen. ⌥ clic para el color de fondo."
+        case .heal: return "Borra granos, manchas o cables pintando encima: rellena con lo de alrededor."
+        case .brush: return "Pinta con bordes suaves con el color frontal."
+        case .pencil: return "Pinta con borde duro, píxel a píxel."
+        case .clone: return "Copia una zona sobre otra. ⌥ clic para elegir de dónde copiar."
+        case .historyBrush: return "Devuelve lo que pintes a como estaba al abrir (o al estado que fijes en Historia)."
+        case .eraser: return "Borra píxeles de la capa (quedan transparentes)."
+        case .magicEraser: return "Borra de un clic las zonas de color parecido."
+        case .gradient: return "Rellena con un degradado arrastrando de un punto a otro."
+        case .bucket: return "Rellena una zona de color parecido con el color frontal."
+        case .blur: return "Suaviza y desenfoca la zona que pintes."
+        case .sharpen: return "Da más nitidez a la zona que pintes."
+        case .smudge: return "Arrastra el color como si pasaras el dedo por pintura fresca."
+        case .dodge: return "Aclara la zona que pintes."
+        case .burn: return "Oscurece la zona que pintes."
+        case .sponge: return "Quita o añade saturación (color) donde pintes."
+        case .text: return "Escribe texto. Clic para empezar, clic sobre un texto para editarlo."
+        case .rectShape: return "Dibuja rectángulos (con esquinas redondeadas si quieres) como capa editable."
+        case .ellipseShape: return "Dibuja círculos y elipses como capa editable."
+        case .lineShape: return "Dibuja líneas rectas. ⇧ ángulos de 45°."
+        case .polygonShape: return "Dibuja polígonos (triángulo, hexágono…) como capa editable."
+        case .hand: return "Desplaza la vista. También manteniendo la barra espaciadora."
+        case .zoom: return "Acerca con clic, aleja con ⌥ clic."
+        }
+    }
+    var key: String {
+        switch self {
+        case .move: return "V"
+        case .marquee, .ellipse, .rowMarquee, .colMarquee: return "M"
+        case .lasso, .polyLasso: return "L"
+        case .wand: return "W"
+        case .crop: return "C"
+        case .eyedropper: return "I"
+        case .heal: return "J"
+        case .brush, .pencil: return "B"
+        case .clone: return "S"
+        case .historyBrush: return "Y"
+        case .eraser, .magicEraser: return "E"
+        case .gradient, .bucket: return "G"
+        case .blur, .sharpen, .smudge: return ""
+        case .dodge, .burn, .sponge: return "O"
+        case .text: return "T"
+        case .rectShape, .ellipseShape, .lineShape, .polygonShape: return "U"
+        case .hand: return "H"
+        case .zoom: return "Z"
         }
     }
     var icon: String {
@@ -33,23 +110,71 @@ enum ImgTool: String, CaseIterable, Identifiable {
         case .move: return "arrow.up.and.down.and.arrow.left.and.right"
         case .marquee: return "rectangle.dashed"
         case .ellipse: return "circle.dashed"
+        case .rowMarquee: return "arrow.left.and.right"
+        case .colMarquee: return "arrow.up.and.down"
         case .lasso: return "lasso"
         case .polyLasso: return "skew"
         case .wand: return "wand.and.stars"
         case .crop: return "crop"
-        case .brush: return "paintbrush.pointed.fill"
-        case .clone: return "seal.fill"
-        case .heal: return "bandage.fill"
-        case .eraser: return "eraser.fill"
-        case .bucket: return "drop.fill"
-        case .gradient: return "square.bottomhalf.filled"
         case .eyedropper: return "eyedropper"
+        case .heal: return "bandage.fill"
+        case .brush: return "paintbrush.pointed.fill"
+        case .pencil: return "pencil"
+        case .clone: return "seal.fill"
+        case .historyBrush: return "clock.arrow.circlepath"
+        case .eraser: return "eraser.fill"
+        case .magicEraser: return "eraser.line.dashed"
+        case .gradient: return "square.bottomhalf.filled"
+        case .bucket: return "drop.fill"
+        case .blur: return "drop"
+        case .sharpen: return "triangle"
+        case .smudge: return "hand.point.up.left.fill"
+        case .dodge: return "circle.lefthalf.filled"
+        case .burn: return "flame.fill"
+        case .sponge: return "cloud.fill"
+        case .text: return "textformat"
+        case .rectShape: return "rectangle"
+        case .ellipseShape: return "circle"
+        case .lineShape: return "line.diagonal"
+        case .polygonShape: return "hexagon"
         case .hand: return "hand.raised.fill"
         case .zoom: return "magnifyingglass"
         }
     }
-    var isSelection: Bool { [.marquee, .ellipse, .lasso, .polyLasso, .wand].contains(self) }
-    var usesBrushCircle: Bool { [.brush, .eraser, .clone, .heal].contains(self) }
+    var isSelection: Bool { [.marquee, .ellipse, .lasso, .polyLasso, .wand, .rowMarquee, .colMarquee].contains(self) }
+    var usesBrushCircle: Bool { [.brush, .pencil, .eraser, .clone, .heal, .historyBrush, .blur, .sharpen, .smudge, .dodge, .burn, .sponge].contains(self) }
+    var isShape: Bool { [.rectShape, .ellipseShape, .lineShape, .polygonShape].contains(self) }
+    var shapeKind: ShapeKind? {
+        switch self {
+        case .rectShape: return .rect
+        case .ellipseShape: return .ellipse
+        case .lineShape: return .line
+        case .polygonShape: return .polygon
+        default: return nil
+        }
+    }
+    var retouchKind: ImageDoc.StrokeKind? {
+        switch self {
+        case .pencil: return .pencil
+        case .historyBrush: return .history
+        case .blur: return .blur
+        case .sharpen: return .sharpen
+        case .smudge: return .smudge
+        case .dodge: return .dodge
+        case .burn: return .burn
+        case .sponge: return .sponge
+        default: return nil
+        }
+    }
+
+    /// Grupos de la barra, en el orden de Photoshop.
+    static let groups: [[ImgTool]] = [
+        [.move], [.marquee, .ellipse, .rowMarquee, .colMarquee], [.lasso, .polyLasso], [.wand], [.crop], [.eyedropper],
+        [.heal], [.brush, .pencil], [.clone], [.historyBrush], [.eraser, .magicEraser], [.gradient, .bucket],
+        [.blur, .sharpen, .smudge], [.dodge, .burn, .sponge], [.text], [.rectShape, .ellipseShape, .lineShape, .polygonShape],
+        [.hand], [.zoom]
+    ]
+    var group: Int { Self.groups.firstIndex { $0.contains(self) } ?? 0 }
 }
 
 enum CropAspect: String, CaseIterable, Identifiable {
@@ -108,6 +233,38 @@ final class ImageStudio: ObservableObject {
     // Tampón
     @Published var cloneAligned = true
     @Published var cloneAllLayers = false
+    // Lápiz, pincel de historia y retoque
+    @Published var pencil = BrushSettings(size: 4, hardness: 1)
+    @Published var histBrush = BrushSettings(size: 60, hardness: 0.5)
+    @Published var retouch = BrushSettings(size: 60, hardness: 0.5, opacity: 1, flow: 0.5)
+    @Published var spongeMode: SpongeMode = .desaturate
+    // Borrador mágico
+    @Published var meTolerance = 32.0
+    @Published var meContiguous = true
+    // Texto
+    @Published var textFamily = "Helvetica Neue"
+    @Published var textFont = "HelveticaNeue-Bold"
+    @Published var textSize = 120.0
+    @Published var textAlign = 0
+    @Published var textTracking = 0.0
+    @Published var textLeading = 1.2
+    @Published var editingText = false
+    let textCommand = PassthroughSubject<Bool, Never>()       // true = aplicar · false = cancelar
+    // Formas
+    @Published var shapeFillOn = true
+    @Published var shapeStrokeOn = false
+    @Published var shapeStroke = NSColor.black
+    @Published var shapeStrokeWidth = 6.0
+    @Published var shapeRadius = 0.0
+    @Published var shapeSides = 6
+    // Barra de herramientas y pantalla
+    @Published var groupCurrent: [Int: ImgTool] = [:]
+    @Published var screenMode = 0          // 0 normal · 1 sin paneles · 2 pantalla completa
+    @Published var showExport = false
+    @Published var busy: String?
+    @Published var swatches: [String] = UserDefaults.standard.stringArray(forKey: "imgSwatches") ?? []
+    // Pestañas
+    @Published var draggingTab: UUID?
     @Published var fg = NSColor.black
     @Published var bg = NSColor.white
     @Published var selMode: SelMode = .replace
@@ -140,7 +297,8 @@ final class ImageStudio: ObservableObject {
     func openDialog() {
         let p = NSOpenPanel()
         p.allowsMultipleSelection = true
-        p.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .image, UTType(filenameExtension: "creankimg") ?? .data]
+        p.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .image, UTType("com.adobe.photoshop-image") ?? .image,
+                                 UTType(filenameExtension: "creankimg") ?? .data]
         p.message = "Abre fotos o documentos de Image Studio"
         guard p.runModal() == .OK else { return }
         open(p.urls)
@@ -152,6 +310,8 @@ final class ImageStudio: ObservableObject {
                 let d: ImageDoc
                 if u.pathExtension.lowercased() == "creankimg" {
                     d = try ImageDoc.open(u)
+                } else if u.pathExtension.lowercased() == "psd" {
+                    d = try ImageDoc.openPSD(u)
                 } else {
                     guard let x = ImageDoc.fromImage(u) else { throw LoadError(errorDescription: "formato no compatible") }
                     d = x
@@ -191,14 +351,26 @@ final class ImageStudio: ObservableObject {
         var url = d.fileURL
         if saveAs || url == nil {
             let p = NSSavePanel()
-            p.allowedContentTypes = [UTType(filenameExtension: "creankimg") ?? .data]
-            p.nameFieldStringValue = d.name + ".creankimg"
+            let psd = UTType("com.adobe.photoshop-image") ?? UTType(filenameExtension: "psd") ?? .data
+            p.allowedContentTypes = [psd, UTType(filenameExtension: "creankimg") ?? .data]
+            p.showsContentTypes = true
+            p.nameFieldStringValue = d.name + ".psd"
+            p.message = "PSD: se abre en Photoshop con sus capas · CreAnk-Te: además mantiene textos y formas editables"
             guard p.runModal() == .OK, let u = p.url else { return }
             url = u
         }
         guard let url else { return }
         do {
-            try d.save(to: url)
+            if url.pathExtension.lowercased() == "psd" {
+                try d.savePSD(to: url)
+                if d.layers.contains(where: { !$0.isRaster }) {
+                    message = "Guardado en PSD (los textos y formas van como píxeles; para seguir editándolos guarda también en formato CreAnk-Te)"
+                    addRecent(url)
+                    return
+                }
+            } else {
+                try d.save(to: url)
+            }
             addRecent(url)
             message = "Guardado: \(url.lastPathComponent)"
         } catch {
@@ -285,6 +457,10 @@ final class ImageStudio: ObservableObject {
     func freeTransform() {
         guard let d = doc else { return }
         if d.transformSession != nil { return }
+        if let l = d.active, !l.isRaster, !l.locked {
+            d.rasterize(l.id)
+            message = "La capa se ha rasterizado para poder transformarla."
+        }
         if !d.beginTransform() { message = "No hay píxeles que transformar en la capa activa (o está bloqueada)."; NSSound.beep() }
     }
 
@@ -342,6 +518,8 @@ final class ImageStudio: ObservableObject {
 
     private func toolChanged(from old: ImgTool) {
         if old == tool { return }
+        groupCurrent[tool.group] = tool
+        if editingText { textCommand.send(true) }
         if let d = doc, d.transformSession != nil { d.applyTransform() }
         if old == .polyLasso { polyPoints = [] }
         if tool == .crop, let d = doc { cropRect = CGRect(x: 0, y: 0, width: d.width, height: d.height) } else { cropRect = nil }
@@ -417,28 +595,114 @@ final class ImageStudio: ObservableObject {
         }
         guard !e.isARepeat || ch == "[" || ch == "]" else { return true }
         let before = tool
+        if ch.count == 1, let g = ImgTool.groups.firstIndex(where: { $0.first?.key.lowercased() == ch }) {
+            let tools = ImgTool.groups[g]
+            if mods.contains(.shift), tools.count > 1 {
+                // ⇧ + tecla: pasa a la siguiente herramienta del grupo
+                let cur = tools.firstIndex(of: tool) ?? tools.firstIndex(of: groupCurrent[g] ?? tools[0]) ?? 0
+                tool = tools[(cur + 1) % tools.count]
+            } else {
+                tool = groupCurrent[g] ?? tools[0]
+            }
+            if tool != before { spring = (e.keyCode, before, Date()) }
+            return true
+        }
         switch ch {
-        case "v": tool = .move
-        case "m": tool = mods.contains(.shift) ? (tool == .marquee ? .ellipse : .marquee) : (tool == .ellipse ? .ellipse : .marquee)
-        case "l": tool = mods.contains(.shift) ? .polyLasso : .lasso
-        case "w": tool = .wand
-        case "c": tool = .crop
-        case "s": tool = .clone
-        case "j": tool = .heal
-        case "g": tool = mods.contains(.shift) ? .gradient : .bucket
-        case "b": tool = .brush
-        case "e": tool = .eraser
-        case "i": tool = .eyedropper
-        case "h": tool = .hand
-        case "z": tool = .zoom
+        case "q": d.toggleQuickMask(); return true
+        case "f": screenMode = (screenMode + 1) % 3; applyScreenMode(); return true
         case "x": swap(&fg, &bg); return true
         case "d": fg = .black; bg = .white; return true
         case "[": adjustSize(1 / 1.15); return true
         case "]": adjustSize(1.15); return true
         default: return false
         }
-        if tool != before { spring = (e.keyCode, before, Date()) }
+        _ = before
         return true
+    }
+
+    func applyScreenMode() {
+        guard let w = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        let full = w.styleMask.contains(.fullScreen)
+        if (screenMode == 2) != full { w.toggleFullScreen(nil) }
+    }
+
+    func addSwatch(_ c: NSColor) {
+        let h = RGBA(c)
+        let hex = String(format: "#%02X%02X%02X", Int(h.r * 255), Int(h.g * 255), Int(h.b * 255))
+        swatches.removeAll { $0 == hex }
+        swatches.insert(hex, at: 0)
+        UserDefaults.standard.set(swatches, forKey: "imgSwatches")
+    }
+
+    func removeSwatch(_ hex: String) {
+        swatches.removeAll { $0 == hex }
+        UserDefaults.standard.set(swatches, forKey: "imgSwatches")
+    }
+
+    // MARK: Texto y formas
+
+    func textSpec(at p: CGPoint) -> TextSpec {
+        TextSpec(text: "", font: textFont, size: textSize, color: RGBA(fg), align: textAlign, tracking: textTracking, leading: textLeading,
+                 x: Double(p.x), y: Double(p.y))
+    }
+
+    /// Las opciones de la barra se aplican al texto activo (como Photoshop).
+    func applyTextOptions() {
+        guard !editingText, let d = doc, let l = d.active, var t = l.kind.text else { return }
+        let old = t
+        t.font = textFont; t.size = textSize; t.align = textAlign; t.tracking = textTracking; t.leading = textLeading
+        if t != old { d.updateKind(l.id, .text(t), label: "Opciones de texto") }
+    }
+
+    func applyTextColor() {
+        guard !editingText, let d = doc, let l = d.active, var t = l.kind.text, tool == .text else { return }
+        t.color = RGBA(fg)
+        d.updateKind(l.id, .text(t), label: "Color del texto")
+    }
+
+    func shapeSpec(kind: ShapeKind, rect: CGRect) -> ShapeSpec {
+        ShapeSpec(kind: kind, x: Double(rect.minX), y: Double(rect.minY), w: Double(rect.width), h: Double(rect.height),
+                  fill: shapeFillOn || kind == .line ? RGBA(fg) : nil, stroke: shapeStrokeOn ? RGBA(shapeStroke) : nil,
+                  strokeWidth: shapeStrokeWidth, radius: shapeRadius, sides: shapeSides)
+    }
+
+    private var shapeEditTimer: Timer?
+    /// Cambios en la barra de formas: se aplican a la forma activa con un único paso de deshacer.
+    func applyShapeOptions(fillColor: Bool = false) {
+        guard tool.isShape, let d = doc, let l = d.active, var sh = l.kind.shape else { return }
+        let old = sh
+        if sh.kind != .line { sh.fill = shapeFillOn ? (fillColor ? RGBA(fg) : (sh.fill ?? RGBA(fg))) : nil }
+        else if fillColor { sh.fill = RGBA(fg) }
+        sh.stroke = shapeStrokeOn ? RGBA(shapeStroke) : nil
+        sh.strokeWidth = shapeStrokeWidth; sh.radius = shapeRadius; sh.sides = shapeSides
+        guard sh != old else { return }
+        d.beginLayerEdit()
+        d.setKind(l.id, .shape(sh))
+        shapeEditTimer?.invalidate()
+        shapeEditTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak d] _ in
+            MainActor.assumeIsolated { d?.endLayerEdit("Opciones de forma") }
+        }
+    }
+
+    // MARK: Seleccionar sujeto / eliminar fondo
+
+    func selectSubject(removeBackground: Bool) {
+        guard let d = doc, busy == nil else { return }
+        if removeBackground, d.active?.mask != nil { message = "La capa ya tiene máscara."; return }
+        busy = removeBackground ? "Eliminando fondo…" : "Buscando el sujeto…"
+        let mode = selMode
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try d.subjectMask() }
+            await MainActor.run {
+                self.busy = nil
+                switch result {
+                case .success(let m):
+                    if removeBackground { d.removeBackground(with: m) } else { d.applySubjectSelection(m, mode: mode) }
+                case .failure(let e):
+                    self.message = "No se pudo: \(e.localizedDescription)"
+                }
+            }
+        }
     }
 
     func adjustSize(_ f: Double) {
@@ -447,18 +711,27 @@ final class ImageStudio: ObservableObject {
         case .eraser: adj(&eraser)
         case .clone: adj(&cloneBrush)
         case .heal: adj(&healBrush)
+        case .pencil: adj(&pencil)
+        case .historyBrush: adj(&histBrush)
+        case .blur, .sharpen, .smudge, .dodge, .burn, .sponge: adj(&retouch)
+        case .text: textSize = max(1, min(2000, textSize * f)); applyTextOptions()
         default: adj(&brush)
         }
     }
 
-    var currentBrushSize: Double {
+    var currentBrush: BrushSettings {
         switch tool {
-        case .eraser: return eraser.size
-        case .clone: return cloneBrush.size
-        case .heal: return healBrush.size
-        default: return brush.size
+        case .eraser: return eraser
+        case .clone: return cloneBrush
+        case .heal: return healBrush
+        case .pencil: return pencil
+        case .historyBrush: return histBrush
+        case .blur, .sharpen, .smudge, .dodge, .burn, .sponge: return retouch
+        default: return brush
         }
     }
+
+    var currentBrushSize: Double { currentBrush.size }
 
     let fitRequest = PassthroughSubject<Void, Never>()
     let zoomRequest = PassthroughSubject<Double, Never>()
@@ -467,7 +740,7 @@ final class ImageStudio: ObservableObject {
 
 // MARK: - Lienzo
 
-final class ImageCanvasView: NSView {
+final class ImageCanvasView: NSView, NSDraggingSource, NSTextViewDelegate {
     let studio: ImageStudio
     private var bag = Set<AnyCancellable>()
     private var docBag = Set<AnyCancellable>()
@@ -494,16 +767,26 @@ final class ImageCanvasView: NSView {
     private enum CHandle { case move, new, edge(hx: CGFloat, hy: CGFloat) }
     private var cHandle: CHandle?
     private var cropStart = CGRect.zero
-    private enum Gesture { case none, pan, move, marquee, lasso, selMove, paint, transform, crop, gradient }
+    private enum Gesture { case none, pan, move, marquee, lasso, selMove, paint, transform, crop, gradient, shape }
+    private var shapeDrag: ShapeSpec?
+    // Texto en edición
+    private var textView: CanvasTextView?
+    private var textLayerID: UUID?
+    private var textIsNew = false
+    private var textPrevActive: UUID?
+    private var textOriginal: TextSpec?
+    private var textSpec: TextSpec?
     private var gesture: Gesture = .none
 
     init(studio: ImageStudio) {
         self.studio = studio
         super.init(frame: .zero)
         wantsLayer = true
-        registerForDraggedTypes([.fileURL])
+        layer?.masksToBounds = true
+        registerForDraggedTypes([.fileURL, .png, .tiff])
         studio.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.rebind() }.store(in: &bag)
         studio.canvasRefresh.sink { [weak self] in self?.needsDisplay = true }.store(in: &bag)
+        studio.textCommand.sink { [weak self] apply in self?.endText(apply: apply) }.store(in: &bag)
         studio.fitRequest.sink { [weak self] in self?.fit() }.store(in: &bag)
         studio.zoomRequest.sink { [weak self] z in self?.setZoom(CGFloat(z), around: nil) }.store(in: &bag)
         studio.zoomStep.sink { [weak self] f in
@@ -525,7 +808,9 @@ final class ImageCanvasView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     private func rebind() {
+        if textView != nil { syncTextStyle() }
         if currentDoc != studio.activeDocID {
+            if textView != nil { endText(apply: true) }
             currentDoc = studio.activeDocID
             docBag.removeAll()
             studio.doc?.redraw.receive(on: RunLoop.main).sink { [weak self] in self?.needsDisplay = true }.store(in: &docBag)
@@ -590,7 +875,7 @@ final class ImageCanvasView: NSView {
         r.fill()
         let img: CGImage?
         if let c = cache, c.0 == d.id, c.1 == d.revision { img = c.2 } else {
-            img = d.composite()
+            img = d.composite(display: true)
             if let img { cache = (d.id, d.revision, img) }
         }
         if let img {
@@ -699,6 +984,16 @@ final class ImageCanvasView: NSView {
                 NSColor.white.setStroke(); cross.lineWidth = 1; cross.stroke()
             }
         }
+        // Forma en construcción
+        if let sh = shapeDrag {
+            var tt = t
+            if let vp = LayerRender.shapePath(sh).copy(using: &tt) {
+                ctx.saveGState()
+                ctx.addPath(vp); ctx.setStrokeColor(NSColor.systemBlue.cgColor); ctx.setLineWidth(1.5); ctx.strokePath()
+                ctx.restoreGState()
+            }
+        }
+        if textView != nil { layoutTextView() }
         // Punta del pincel: diámetro real × zoom
         if let mp = mouse, studio.tool.usesBrushCircle, !studio.tempHand, d.transformSession == nil {
             let size = studio.currentBrushSize * Double(zoom)
@@ -749,7 +1044,11 @@ final class ImageCanvasView: NSView {
         if studio.tempHand || studio.tool == .hand { return gesture == .pan ? .closedHand : .openHand }
         switch studio.tool {
         case .move: return TimelineCursors.move
-        case .marquee, .ellipse, .brush, .eraser, .lasso, .polyLasso, .clone, .heal, .gradient, .crop: return .crosshair
+        case .marquee, .ellipse, .brush, .eraser, .lasso, .polyLasso, .clone, .heal, .gradient, .crop, .rowMarquee, .colMarquee,
+             .pencil, .historyBrush, .blur, .sharpen, .smudge, .dodge, .burn, .sponge, .rectShape, .ellipseShape, .lineShape, .polygonShape:
+            return .crosshair
+        case .text: return .iBeam
+        case .magicEraser: return TimelineCursors.wand
         case .wand: return TimelineCursors.wand
         case .bucket: return TimelineCursors.bucket
         case .eyedropper: return TimelineCursors.eyedropper
@@ -774,6 +1073,7 @@ final class ImageCanvasView: NSView {
             return
         }
         if studio.tool.isSelection, studio.tool != .polyLasso, d.selectionContains(toDoc(v)) { TimelineCursors.moveSel.set(); return }
+        if studio.tool == .text, d.textLayer(at: toDoc(v)) != nil { NSCursor.iBeam.set(); return }
         baseCursor().set()
     }
 
@@ -889,6 +1189,25 @@ final class ImageCanvasView: NSView {
                 cHandle = .new
             }
             gesture = .crop
+        case .rowMarquee:
+            d.selectRow(Int(p.y), mode: selMode(e.modifierFlags))
+        case .colMarquee:
+            d.selectColumn(Int(p.x), mode: selMode(e.modifierFlags))
+        case .pencil, .historyBrush, .blur, .sharpen, .smudge, .dodge, .burn, .sponge:
+            guard let k = studio.tool.retouchKind else { return }
+            if d.beginToolStroke(at: p, kind: k, settings: studio.currentBrush, color: studio.fg.cgColor, sponge: studio.spongeMode) {
+                gesture = .paint
+            } else {
+                paintRefused(d, history: k == .history)
+            }
+        case .magicEraser:
+            if let l = d.active, !l.isRaster || l.locked { paintRefused(d); return }
+            d.magicErase(at: p, tolerance: Int(studio.meTolerance), contiguous: studio.meContiguous, allLayers: false)
+        case .text:
+            beginText(at: p)
+        case .rectShape, .ellipseShape, .lineShape, .polygonShape:
+            gesture = .shape
+            shapeDrag = studio.shapeSpec(kind: studio.tool.shapeKind ?? .rect, rect: CGRect(origin: p, size: .zero))
         case .brush, .eraser:
             let settings = studio.tool == .eraser ? studio.eraser : studio.brush
             if e.modifierFlags.contains(.shift), let last = lastStrokePoint {
@@ -902,8 +1221,7 @@ final class ImageCanvasView: NSView {
             if d.beginStroke(at: p, color: studio.fg.cgColor, settings: settings, erase: studio.tool == .eraser) {
                 gesture = .paint
             } else {
-                studio.message = "La capa está bloqueada u oculta: no se puede pintar en ella."
-                NSSound.beep()
+                paintRefused(d)
             }
         case .clone:
             if e.modifierFlags.contains(.option) {
@@ -920,19 +1238,39 @@ final class ImageCanvasView: NSView {
             }
             if d.beginClone(at: p, settings: studio.cloneBrush, aligned: studio.cloneAligned, allLayers: studio.cloneAllLayers) {
                 gesture = .paint
-            } else { NSSound.beep() }
+            } else { paintRefused(d) }
         case .heal:
-            if d.beginHeal(at: p, settings: studio.healBrush) { gesture = .paint } else { NSSound.beep() }
+            if d.beginHeal(at: p, settings: studio.healBrush) { gesture = .paint } else { paintRefused(d) }
         case .bucket:
-            if let l = d.active, l.locked { studio.message = "La capa está bloqueada."; NSSound.beep(); return }
+            if let l = d.active, l.locked || (!l.isRaster && !d.editingMask) { paintRefused(d); return }
             d.paintBucket(at: p, color: studio.fg.cgColor, tolerance: Int(studio.fillTolerance), contiguous: studio.fillContiguous,
                           allLayers: studio.fillAllLayers, opacity: studio.fillOpacity)
         case .gradient:
+            if let l = d.active, l.locked || (!l.isRaster && !d.editingMask) { paintRefused(d); return }
             gesture = .gradient
             gradLine = (p, p)
         case .hand:
             break
         }
+    }
+
+    /// Explica por qué no se puede pintar y ofrece rasterizar.
+    private func paintRefused(_ d: ImageDoc, history: Bool = false) {
+        NSSound.beep()
+        guard let l = d.active else { return }
+        if l.locked { studio.message = "La capa está bloqueada (candado): desbloquéala para pintar."; return }
+        if !l.visible { studio.message = "La capa está oculta: enciende el ojo para pintar en ella."; return }
+        if !l.isRaster {
+            let a = NSAlert()
+            a.messageText = "«\(l.name)» es una capa de \(l.kind.text != nil ? "texto" : "forma")"
+            a.informativeText = "Para pintar o retocar encima hay que rasterizarla (convertirla en píxeles). Después ya no se podrá editar como \(l.kind.text != nil ? "texto" : "forma")."
+            a.addButton(withTitle: "Rasterizar")
+            a.addButton(withTitle: "Cancelar")
+            if a.runModal() == .alertFirstButtonReturn { d.rasterize(l.id) }
+            return
+        }
+        if history { studio.message = "Esta capa es nueva y no tiene estado de origen. Usa «Fijar origen» en el panel Historia."; return }
+        studio.message = "No se puede pintar en esta capa."
     }
 
     private func snap45(from a: CGPoint, to b: CGPoint) -> CGPoint {
@@ -951,7 +1289,30 @@ final class ImageCanvasView: NSView {
             views[d.id] = (zoom, CGPoint(x: originAtDrag.x + v.x - sv.x, y: originAtDrag.y + v.y - sv.y))
             needsDisplay = true
         case .move:
+            if studio.docs.count > 1, !bounds.insetBy(dx: -8, dy: -8).contains(v) {
+                d.moveTo(.zero)
+                d.endMove()
+                gesture = .none
+                startDragOut(d, event: e)
+                return
+            }
             d.moveTo(CGSize(width: p.x - s.x, height: p.y - s.y))
+        case .shape:
+            guard var sh = shapeDrag else { return }
+            var w = p.x - s.x, h = p.y - s.y
+            if e.modifierFlags.contains(.shift) {
+                if sh.kind == .line { let q = snap45(from: s, to: p); w = q.x - s.x; h = q.y - s.y }
+                else { let m = max(abs(w), abs(h)); w = w < 0 ? -m : m; h = h < 0 ? -m : m }
+            }
+            if sh.kind == .line {
+                sh.x = Double(s.x); sh.y = Double(s.y); sh.w = Double(w); sh.h = Double(h)
+            } else {
+                var r = CGRect(x: s.x, y: s.y, width: w, height: h).standardized
+                if e.modifierFlags.contains(.option) { r = CGRect(x: s.x - abs(w), y: s.y - abs(h), width: abs(w) * 2, height: abs(h) * 2) }
+                sh.x = Double(r.minX); sh.y = Double(r.minY); sh.w = Double(r.width); sh.h = Double(r.height)
+            }
+            shapeDrag = sh
+            needsDisplay = true
         case .marquee:
             var w = p.x - s.x, h = p.y - s.y
             if e.modifierFlags.contains(.shift) && !startFlags.contains(.shift) {
@@ -1108,6 +1469,11 @@ final class ImageCanvasView: NSView {
             tHandle = nil
         case .crop:
             cHandle = nil
+        case .shape:
+            if let sh = shapeDrag, hypot(sh.w, sh.h) >= 2 {
+                d.addVectorLayer(.shape(sh), name: sh.kind.name)
+            }
+            shapeDrag = nil
         default:
             break
         }
@@ -1138,6 +1504,7 @@ final class ImageCanvasView: NSView {
         add(hasSel ? "Capa vía copiar" : "Duplicar capa", "j") { d.layerVia(cut: false) }
         add("Capa vía cortar", "j", [.command, .shift], enabled: hasSel) { d.layerVia(cut: true) }
         add("Transformación libre", "t") { s.freeTransform() }
+        if let l = d.active, !l.isRaster { add("Rasterizar capa", "", []) { d.rasterize(l.id) } }
         m.addItem(.separator())
         add("Copiar", "c") { s.copy(merged: false) }
         add("Copiar combinado", "c", [.command, .shift]) { s.copy(merged: true) }
@@ -1171,13 +1538,179 @@ final class ImageCanvasView: NSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let pb = sender.draggingPasteboard
+        if let data = pb.data(forType: .png) ?? pb.data(forType: .tiff), let img = NSBitmapImageRep(data: data)?.cgImage,
+           pb.availableType(from: [.fileURL]) == nil {
+            guard let d = studio.doc else { return false }
+            let v = convert(sender.draggingLocation, from: nil)
+            let p = toDoc(v)
+            d.addLayer(name: pb.string(forType: .string) ?? "Capa arrastrada", image: img,
+                       at: CGPoint(x: (p.x - CGFloat(img.width) / 2).rounded(), y: (p.y - CGFloat(img.height) / 2).rounded()))
+            studio.tool = .move
+            return true
+        }
         let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         guard !urls.isEmpty else { return false }
-        let docs = urls.filter { $0.pathExtension.lowercased() == "creankimg" }
-        let imgs = urls.filter { $0.pathExtension.lowercased() != "creankimg" }
+        let docs = urls.filter { ["creankimg", "psd"].contains($0.pathExtension.lowercased()) }
+        let imgs = urls.filter { !["creankimg", "psd"].contains($0.pathExtension.lowercased()) }
         if !docs.isEmpty { studio.open(docs) }
         if !imgs.isEmpty { studio.place(imgs) }
         return true
+    }
+}
+
+extension ImageCanvasView {
+    // MARK: Arrastrar a otro proyecto
+
+    func startDragOut(_ d: ImageDoc, event: NSEvent) {
+        guard let (img, _) = d.selectedImage(merged: false), let png = Img.pngData(img) else { return }
+        let item = NSPasteboardItem()
+        item.setData(png, forType: .png)
+        item.setString(d.active?.name ?? "Capa", forType: .string)
+        let di = NSDraggingItem(pasteboardWriter: item)
+        let ns = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
+        let maxSide: CGFloat = 160
+        let k = min(1, maxSide / max(ns.size.width, ns.size.height))
+        let v = convert(event.locationInWindow, from: nil)
+        di.setDraggingFrame(NSRect(x: v.x - ns.size.width * k / 2, y: v.y - ns.size.height * k / 2, width: ns.size.width * k, height: ns.size.height * k),
+                            contents: ns)
+        studio.message = "Llévalo a otra pestaña y espera un momento: se abrirá para soltarlo."
+        beginDraggingSession(with: [di], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    // MARK: Texto sobre el lienzo
+
+    func beginText(at p: CGPoint) {
+        guard let d = studio.doc else { return }
+        if textView != nil { endText(apply: true) }
+        let spec: TextSpec
+        let id: UUID
+        if let l = d.textLayer(at: p), let t = l.kind.text {
+            if l.locked { studio.message = "La capa está bloqueada."; NSSound.beep(); return }
+            textIsNew = false
+            d.activeID = l.id
+            d.beginLayerEdit()
+            spec = t
+            id = l.id
+            textOriginal = t
+        } else {
+            textIsNew = true
+            textPrevActive = d.activeID
+            d.beginLayerEdit()
+            let sp = studio.textSpec(at: p)
+            let l = ImgLayer(name: "Texto", width: d.width, height: d.height)
+            l.kind = .text(sp)
+            d.insertLayerSilently(l)
+            spec = sp
+            id = l.id
+            textOriginal = nil
+        }
+        textLayerID = id
+        textSpec = spec
+        d.hiddenWhileEditing = id
+        d.revision += 1
+        studio.editingText = true
+        // La barra muestra las opciones del texto que se edita
+        studio.textFont = spec.font
+        studio.textFamily = NSFont(name: spec.font, size: 12)?.familyName ?? studio.textFamily
+        studio.textSize = spec.size; studio.textAlign = spec.align; studio.textTracking = spec.tracking; studio.textLeading = spec.leading
+        studio.fg = spec.color.ns
+        let tv = CanvasTextView(frame: .zero)
+        tv.isRichText = false
+        tv.drawsBackground = false
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = true
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.containerSize = NSSize(width: 100_000, height: 100_000)
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainerInset = .zero
+        tv.allowsUndo = true
+        tv.delegate = self
+        tv.onCommit = { [weak self] apply in self?.endText(apply: apply) }
+        tv.string = spec.text
+        addSubview(tv)
+        textView = tv
+        styleTextView()
+        layoutTextView()
+        window?.makeFirstResponder(tv)
+        tv.selectAll(nil)
+    }
+
+    private func styleTextView() {
+        guard let tv = textView, let t = textSpec else { return }
+        let a = LayerRender.attributed(TextSpec(text: "x", font: t.font, size: t.size * Double(zoom), color: t.color, align: t.align,
+                                                tracking: t.tracking, leading: t.leading, x: 0, y: 0))
+        var attrs = a.attributes(at: 0, effectiveRange: nil)
+        attrs[.foregroundColor] = t.color.ns
+        tv.typingAttributes = attrs
+        tv.textStorage?.setAttributes(attrs, range: NSRange(location: 0, length: tv.string.utf16.count))
+        tv.insertionPointColor = t.color.ns
+        tv.alignment = [NSTextAlignment.left, .center, .right][max(0, min(2, t.align))]
+    }
+
+    func layoutTextView() {
+        guard let tv = textView, let t = textSpec, let d = studio.doc, let id = textLayerID,
+              let l = d.layers.first(where: { $0.id == id }) else { return }
+        var probe = t
+        probe.text = tv.string
+        let b = LayerRender.textBounds(probe).offsetBy(dx: l.offset.x, dy: l.offset.y)
+        let o = toView(CGPoint(x: b.minX, y: b.minY))
+        let f = NSRect(x: o.x, y: o.y, width: max(b.width * zoom, 30), height: max(b.height * zoom, CGFloat(t.size) * zoom))
+        if tv.frame != f { tv.frame = f }
+    }
+
+    private func syncTextStyle() {
+        guard textView != nil, var t = textSpec else { return }
+        let old = t
+        t.font = studio.textFont; t.size = studio.textSize; t.align = studio.textAlign; t.tracking = studio.textTracking
+        t.leading = studio.textLeading; t.color = RGBA(studio.fg)
+        guard t != old else { return }
+        textSpec = t
+        styleTextView()
+        layoutTextView()
+    }
+
+    func textDidChange(_ notification: Notification) {
+        layoutTextView()
+    }
+
+    func endText(apply: Bool) {
+        guard let tv = textView, let d = studio.doc, let id = textLayerID, var t = textSpec else { return }
+        let text = tv.string
+        textView = nil
+        tv.removeFromSuperview()
+        d.hiddenWhileEditing = nil
+        studio.editingText = false
+        textLayerID = nil
+        if apply && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            t.text = text
+            d.setKind(id, .text(t))
+            if textIsNew, let l = d.layers.first(where: { $0.id == id }) {
+                l.name = String(text.replacingOccurrences(of: "\n", with: " ").prefix(30))
+            }
+            d.endLayerEdit(textIsNew ? "Texto" : "Editar texto")
+        } else if textIsNew {
+            d.removeLayerSilently(id, activate: textPrevActive)
+            d.cancelLayerEdit()
+        } else {
+            if let o = textOriginal { d.setKind(id, .text(o)) }
+            d.cancelLayerEdit()
+        }
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+    }
+}
+
+/// Cuadro de texto sobre el lienzo: Esc o ⌘Intro aplican.
+final class CanvasTextView: NSTextView {
+    var onCommit: ((Bool) -> Void)?
+    override func cancelOperation(_ sender: Any?) { onCommit?(true) }
+    override func keyDown(with e: NSEvent) {
+        if e.modifierFlags.contains(.command), e.keyCode == 36 || e.keyCode == 76 { onCommit?(true); return }
+        if e.keyCode == 76 { onCommit?(true); return }
+        super.keyDown(with: e)
     }
 }
 
@@ -1229,28 +1762,37 @@ struct ImageCanvasRep: NSViewRepresentable {
 
 struct PhotoWorkspace: View {
     @ObservedObject var s: ImageStudio
+    @State private var hoveredTool: ImgTool?
 
     var body: some View {
         VStack(spacing: 0) {
             OptionsBar(s: s)
             Divider()
             HStack(spacing: 0) {
-                ToolsBar(s: s).frame(width: 44)
+                ToolsBar(s: s, hovered: $hoveredTool)
                 Divider()
                 VStack(spacing: 0) {
                     DocTabs(s: s)
-                    ZStack {
+                    ZStack(alignment: .topLeading) {
                         ImageCanvasRep(studio: s)
+                            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
+                            .clipped()
                         if s.docs.isEmpty { StartScreen(s: s) }
+                        if let t = hoveredTool { ToolTipCard(tool: t).padding(8).transition(.opacity) }
                     }
+                    .clipped()
                     StatusBar(s: s)
                 }
-                Divider()
-                RightPanels(s: s).frame(width: 300)
+                .layoutPriority(-1)
+                if s.screenMode == 0 {
+                    Divider()
+                    RightPanels(s: s).frame(width: 300)
+                }
             }
         }
         .background(Color(red: 0.106, green: 0.114, blue: 0.129))
         .sheet(isPresented: $s.showNewDoc) { NewDocSheet(s: s) }
+        .sheet(isPresented: $s.showExport) { if let d = s.doc { ExportSheet(s: s, d: d) } }
         .onAppear { s.installKeys() }
     }
 }
@@ -1267,6 +1809,8 @@ struct OptionsBar: View {
     }
 
     var body: some View {
+        HStack(spacing: 8) {
+        ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 12) {
             Image(systemName: s.doc?.transformSession != nil ? "skew" : s.tool.icon).frame(width: 20)
             if s.doc?.transformSession != nil {
@@ -1297,6 +1841,35 @@ struct OptionsBar: View {
             case .heal:
                 slider("Tamaño", $s.healBrush.size, 1...500, "%.0f px")
                 Text("Pinta sobre granos, manchas o cables: se rellenan con la textura de alrededor").font(.caption).foregroundStyle(.secondary)
+            case .pencil:
+                slider("Tamaño", $s.pencil.size, 1...200, "%.0f px")
+                slider("Opacidad", $s.pencil.opacity, 0.01...1, "%.2f", width: 70)
+                Text("Borde duro, sin suavizado (ideal para píxel a píxel)").font(.caption).foregroundStyle(.secondary)
+            case .historyBrush:
+                slider("Tamaño", $s.histBrush.size, 1...800, "%.0f px")
+                slider("Dureza", $s.histBrush.hardness, 0...1, "%.2f", width: 70)
+                slider("Opacidad", $s.histBrush.opacity, 0.01...1, "%.2f", width: 70)
+                Button("Fijar origen aquí") { s.doc?.setHistorySource(); s.message = "Origen del pincel de historia: el estado actual." }
+            case .blur, .sharpen, .smudge, .dodge, .burn, .sponge:
+                slider("Tamaño", $s.retouch.size, 1...800, "%.0f px")
+                slider("Dureza", $s.retouch.hardness, 0...1, "%.2f", width: 70)
+                slider(s.tool == .dodge || s.tool == .burn ? "Exposición" : "Intensidad", $s.retouch.flow, 0.01...1, "%.2f", width: 70)
+                if s.tool == .sponge {
+                    Picker("", selection: $s.spongeMode) { ForEach(SpongeMode.allCases) { Text($0.name).tag($0) } }
+                        .labelsHidden().frame(width: 170)
+                }
+                Text("Repasa la zona para más efecto").font(.caption).foregroundStyle(.secondary)
+            case .magicEraser:
+                slider("Tolerancia", $s.meTolerance, 0...255, "%.0f")
+                Toggle("Contiguo", isOn: $s.meContiguous)
+            case .text:
+                TextOptions(s: s)
+            case .rectShape, .ellipseShape, .lineShape, .polygonShape:
+                ShapeOptions(s: s)
+            case .rowMarquee, .colMarquee:
+                Picker("", selection: $s.selMode) { ForEach(SelMode.allCases) { Text($0.name).tag($0) } }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                Text("Clic para seleccionar \(s.tool == .rowMarquee ? "la fila" : "la columna") de 1 px").font(.caption).foregroundStyle(.secondary)
             case .marquee, .ellipse, .lasso, .polyLasso:
                 Picker("", selection: $s.selMode) { ForEach(SelMode.allCases) { Text($0.name).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden().frame(width: 260)
@@ -1311,6 +1884,11 @@ struct OptionsBar: View {
                 slider("Tolerancia", $s.wandTolerance, 0...255, "%.0f")
                 Toggle("Contiguo", isOn: $s.wandContiguous)
                 Toggle("Todas las capas", isOn: $s.wandAllLayers)
+                Button { s.selectSubject(removeBackground: false) } label: { Label("Seleccionar sujeto", systemImage: "person.crop.rectangle") }
+                    .disabled(s.busy != nil)
+                Button { s.selectSubject(removeBackground: true) } label: { Label("Eliminar fondo", systemImage: "person.and.background.dotted") }
+                    .disabled(s.busy != nil)
+                if let b = s.busy { ProgressView().controlSize(.small); Text(b).font(.caption) }
             case .bucket:
                 slider("Tolerancia", $s.fillTolerance, 0...255, "%.0f")
                 slider("Opacidad", $s.fillOpacity, 0.01...1, "%.2f", width: 70)
@@ -1341,81 +1919,16 @@ struct OptionsBar: View {
                 Text("Arrastra para desplazar la vista (o mantén espacio con cualquier herramienta)").font(.caption).foregroundStyle(.secondary)
             }
             }
-            Spacer()
-            if let m = s.message { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .padding(.vertical, 2)
+        }
+            Spacer(minLength: 0)
+            if let m = s.message { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 320, alignment: .trailing) }
         }
         .controlSize(.small)
         .padding(.horizontal, 10)
         .frame(height: 38)
         .background(Color(red: 0.157, green: 0.165, blue: 0.18))
-    }
-}
-
-struct ToolsBar: View {
-    @ObservedObject var s: ImageStudio
-
-    var body: some View {
-        VStack(spacing: 2) {
-            ForEach(ImgTool.allCases) { t in
-                Button { s.tool = t } label: {
-                    Image(systemName: t.icon)
-                        .font(.system(size: 14))
-                        .frame(width: 32, height: 28)
-                        .background(s.tool == t ? Color(red: 0.208, green: 0.482, blue: 0.98).opacity(0.85) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help(t.name)
-            }
-            Spacer()
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: s.bg)).frame(width: 20, height: 20)
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.6)))
-                    .offset(x: 11, y: 11)
-                RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: s.fg)).frame(width: 20, height: 20)
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.6)))
-            }
-            .frame(width: 34, height: 34)
-            .help("Colores frontal y de fondo · X intercambia · D restaura")
-            .onTapGesture { swap(&s.fg, &s.bg) }
-        }
-        .padding(.vertical, 8)
-        .frame(maxHeight: .infinity)
-        .background(Color(red: 0.157, green: 0.165, blue: 0.18))
-    }
-}
-
-struct DocTabs: View {
-    @ObservedObject var s: ImageStudio
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(s.docs) { d in
-                HStack(spacing: 6) {
-                    Text(d.name + (d.dirty ? " *" : "")).font(.caption).lineLimit(1)
-                    Text("\(d.width)×\(d.height)").font(.caption2).foregroundStyle(.secondary)
-                    Button { s.close(d.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                        .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(d.id == s.activeDocID ? Color(red: 0.157, green: 0.165, blue: 0.18) : Color.clear)
-                .contentShape(Rectangle())
-                .onTapGesture { s.activeDocID = d.id }
-            }
-            Spacer()
-            if s.doc != nil {
-                Menu("Exportar") {
-                    Button("PNG (con transparencia)…") { s.export(.png) }
-                    Button("JPEG…") { s.export(.jpeg) }
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .padding(.trailing, 8)
-            }
-        }
-        .frame(height: 28)
-        .background(Color(red: 0.106, green: 0.114, blue: 0.129))
     }
 }
 
@@ -1554,18 +2067,7 @@ struct RightPanels: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("COLOR").font(.caption.bold()).foregroundStyle(.secondary)
-                HStack {
-                    ColorPicker("Frontal", selection: Binding(get: { Color(nsColor: s.fg) }, set: { s.fg = NSColor($0) }))
-                    ColorPicker("Fondo", selection: Binding(get: { Color(nsColor: s.bg) }, set: { s.bg = NSColor($0) }))
-                    Button { swap(&s.fg, &s.bg) } label: { Image(systemName: "arrow.left.arrow.right") }
-                        .help("Intercambiar (X)")
-                }
-                .font(.caption)
-                Text(hex(s.fg)).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            .padding(10)
+            ColorPanelView(s: s)
             Divider()
             if let d = s.doc {
                 LayersPanel(d: d)
@@ -1679,9 +2181,16 @@ struct LayersPanel: View {
                     .onTapGesture { d.activeID = l.id; d.editingMask = false }
             }
             Spacer()
+            if l.kind.text != nil { Image(systemName: "textformat").font(.caption).help("Capa de texto (editable)") }
+            if l.kind.shape != nil { Image(systemName: "square.on.circle").font(.caption).help("Capa de forma (editable)") }
             if l.locked { Image(systemName: "lock.fill").font(.caption) }
         }
         .padding(4)
+        .contextMenu {
+            if !l.isRaster { Button("Rasterizar capa") { d.rasterize(l.id) } }
+            Button("Duplicar capa") { d.activeID = l.id; d.duplicateLayer() }
+            Button(l.locked ? "Desbloquear" : "Bloquear") { d.setLayer(l.id, l.locked ? "Desbloquear" : "Bloquear") { $0.locked.toggle() } }
+        }
         .background(isActive ? Color(red: 0.208, green: 0.482, blue: 0.98).opacity(0.3) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
@@ -1705,6 +2214,8 @@ struct HistoryPanel: View {
             HStack {
                 Text("HISTORIA").font(.caption.bold()).foregroundStyle(.secondary)
                 Spacer()
+                Button { d.setHistorySource() } label: { Image(systemName: "clock.arrow.circlepath") }
+                    .help("Fijar origen del pincel de historia en el estado actual")
                 Button { d.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(d.undoLabel == nil).help("Deshacer (⌘Z)")
                 Button { d.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(d.redoLabel == nil).help("Rehacer (⇧⌘Z)")
             }
@@ -1721,5 +2232,91 @@ struct HistoryPanel: View {
             }
         }
         .padding(10)
+    }
+}
+
+
+// MARK: - Barras de opciones de texto y formas
+
+struct TextOptions: View {
+    @ObservedObject var s: ImageStudio
+    private var families: [String] { NSFontManager.shared.availableFontFamilies }
+    private var members: [(String, String)] {
+        (NSFontManager.shared.availableMembers(ofFontFamily: s.textFamily) ?? []).compactMap { m in
+            guard let ps = m.first as? String, let style = m[1] as? String else { return nil }
+            return (ps, style)
+        }
+    }
+
+    var body: some View {
+        Picker("", selection: Binding(get: { s.textFamily }, set: { f in
+            s.textFamily = f
+            let ms = (NSFontManager.shared.availableMembers(ofFontFamily: f) ?? []).compactMap { $0.first as? String }
+            if let first = ms.first(where: { $0.lowercased().contains("regular") }) ?? ms.first { s.textFont = first; s.applyTextOptions() }
+        })) { ForEach(families, id: \.self) { Text($0).tag($0) } }
+            .labelsHidden().frame(width: 170)
+        Picker("", selection: Binding(get: { s.textFont }, set: { s.textFont = $0; s.applyTextOptions() })) {
+            ForEach(members, id: \.0) { Text($0.1).tag($0.0) }
+        }
+        .labelsHidden().frame(width: 110)
+        HStack(spacing: 2) {
+            TextField("", value: Binding(get: { s.textSize }, set: { s.textSize = max(1, min(3000, $0)); s.applyTextOptions() }), format: .number.precision(.fractionLength(0)))
+                .frame(width: 50)
+            Text("px").font(.caption)
+        }
+        Picker("", selection: Binding(get: { s.textAlign }, set: { s.textAlign = $0; s.applyTextOptions() })) {
+            Image(systemName: "text.alignleft").tag(0)
+            Image(systemName: "text.aligncenter").tag(1)
+            Image(systemName: "text.alignright").tag(2)
+        }
+        .pickerStyle(.segmented).labelsHidden().frame(width: 96)
+        HStack(spacing: 2) {
+            Image(systemName: "character").font(.caption)
+            TextField("", value: Binding(get: { s.textTracking }, set: { s.textTracking = $0; s.applyTextOptions() }), format: .number.precision(.fractionLength(0)))
+                .frame(width: 44)
+                .help("Espaciado entre letras (milésimas, como Photoshop)")
+        }
+        ColorPicker("", selection: Binding(get: { Color(nsColor: s.fg) }, set: { s.fg = NSColor($0); s.applyTextColor() }))
+            .labelsHidden().help("Color del texto")
+        if s.editingText {
+            Button { s.textCommand.send(false) } label: { Image(systemName: "xmark") }.help("Cancelar")
+            Button { s.textCommand.send(true) } label: { Image(systemName: "checkmark") }.buttonStyle(.borderedProminent).help("Aplicar (Esc o ⌘Intro)")
+        } else if let l = s.doc?.active, l.kind.text != nil {
+            Button("Rasterizar") { s.doc?.rasterize(l.id) }
+        }
+    }
+}
+
+struct ShapeOptions: View {
+    @ObservedObject var s: ImageStudio
+    var body: some View {
+        if s.tool != .lineShape {
+            Toggle("Relleno", isOn: Binding(get: { s.shapeFillOn }, set: { s.shapeFillOn = $0; s.applyShapeOptions() }))
+        }
+        ColorPicker("", selection: Binding(get: { Color(nsColor: s.fg) }, set: { s.fg = NSColor($0); s.applyShapeOptions(fillColor: true) }))
+            .labelsHidden().help(s.tool == .lineShape ? "Color de la línea" : "Color de relleno")
+        Toggle(s.tool == .lineShape ? "Contorno extra" : "Trazo", isOn: Binding(get: { s.shapeStrokeOn }, set: { s.shapeStrokeOn = $0; s.applyShapeOptions() }))
+        ColorPicker("", selection: Binding(get: { Color(nsColor: s.shapeStroke) }, set: { s.shapeStroke = NSColor($0); s.applyShapeOptions() }))
+            .labelsHidden().help("Color del trazo")
+        HStack(spacing: 4) {
+            Text(s.tool == .lineShape ? "Grosor" : "Trazo").font(.caption)
+            Slider(value: Binding(get: { s.shapeStrokeWidth }, set: { s.shapeStrokeWidth = $0; s.applyShapeOptions() }), in: 0...100).frame(width: 80)
+            Text("\(Int(s.shapeStrokeWidth)) px").font(.caption.monospacedDigit()).frame(width: 40, alignment: .leading)
+        }
+        if s.tool == .rectShape {
+            HStack(spacing: 4) {
+                Text("Esquinas").font(.caption)
+                Slider(value: Binding(get: { s.shapeRadius }, set: { s.shapeRadius = $0; s.applyShapeOptions() }), in: 0...400).frame(width: 80)
+                Text("\(Int(s.shapeRadius)) px").font(.caption.monospacedDigit()).frame(width: 44, alignment: .leading)
+            }
+        }
+        if s.tool == .polygonShape {
+            Stepper("Lados: \(s.shapeSides)", value: Binding(get: { s.shapeSides }, set: { s.shapeSides = $0; s.applyShapeOptions() }), in: 3...12)
+                .font(.caption)
+        }
+        if let l = s.doc?.active, l.kind.shape != nil {
+            Button("Rasterizar") { s.doc?.rasterize(l.id) }
+        }
+        Text("Arrastra · ⇧ proporcional · ⌥ desde el centro").font(.caption).foregroundStyle(.secondary).lineLimit(1)
     }
 }

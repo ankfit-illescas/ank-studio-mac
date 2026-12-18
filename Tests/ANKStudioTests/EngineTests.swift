@@ -1431,4 +1431,218 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThan(px(d, 100, 40).0, 40, "la mancha se ha clonado")
         XCTAssertEqual(d.undoLabel, "Tampón de clonar")
     }
+
+    // MARK: Image Studio · herramientas tipo Photoshop
+
+    @MainActor
+    func testPencilHistoryAndMagicEraser() {
+        let d = ImageDoc(name: "P", width: 100, height: 60, background: CGColor(gray: 1, alpha: 1))
+        var b = BrushSettings(); b.size = 6
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 10, y: 30), kind: .pencil, settings: b, color: CGColor(gray: 0, alpha: 1)))
+        d.strokeTo(CGPoint(x: 90, y: 30)); d.endStroke()
+        XCTAssertEqual(px(d, 50, 30).0, 0, "lápiz: negro puro")
+        let edge = px(d, 50, 33).0
+        XCTAssertTrue(edge == 0 || edge == 255, "lápiz sin suavizado (borde \(edge))")
+        XCTAssertEqual(d.undoLabel, "Lápiz")
+        // Pincel de historia: devuelve el blanco original
+        var hb = BrushSettings(); hb.size = 30; hb.hardness = 0.99
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 50, y: 30), kind: .history, settings: hb, color: CGColor(gray: 0, alpha: 1)))
+        d.endStroke()
+        XCTAssertEqual(px(d, 50, 30).0, 255)
+        XCTAssertEqual(px(d, 20, 30).0, 0, "fuera del pincel sigue el trazo")
+        // Borrador mágico: borra el blanco contiguo
+        d.magicErase(at: CGPoint(x: 50, y: 5), tolerance: 10, contiguous: true, allLayers: false)
+        XCTAssertEqual(px(d, 50, 5).3, 0)
+        XCTAssertEqual(px(d, 20, 30).3, 255, "el trazo negro se queda")
+    }
+
+    @MainActor
+    func testRetouchBrushes() {
+        let d = ImageDoc(name: "R", width: 80, height: 80, background: CGColor(srgbRed: 0.8, green: 0.2, blue: 0.2, alpha: 1))
+        let l = d.layers[0]
+        l.pixels.setFillColor(CGColor(gray: 1, alpha: 1))
+        for x in stride(from: 0, to: 80, by: 4) { l.pixels.fill(CGRect(x: x, y: 0, width: 2, height: 80)) }
+        func variance() -> Double {
+            let v = (30..<50).map { Double(px(d, $0, 40).1) }
+            let m = v.reduce(0, +) / Double(v.count)
+            return v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count)
+        }
+        var b = BrushSettings(); b.size = 40; b.hardness = 0.99; b.flow = 1
+        let v0 = variance()
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 40, y: 40), kind: .blur, settings: b, color: CGColor(gray: 0, alpha: 1)))
+        d.endStroke()
+        XCTAssertLessThan(variance(), v0 * 0.3, "desenfocar suaviza las rayas")
+        d.undo()
+        // Sobreexponer aclara, subexponer oscurece, esponja quita color
+        let r0 = px(d, 41, 70)
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 41, y: 70), kind: .dodge, settings: b, color: CGColor(gray: 0, alpha: 1)))
+        d.endStroke()
+        XCTAssertGreaterThan(px(d, 41, 70).1, r0.1)
+        d.undo()
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 41, y: 70), kind: .burn, settings: b, color: CGColor(gray: 0, alpha: 1)))
+        d.endStroke()
+        XCTAssertLessThan(px(d, 41, 70).0, r0.0)
+        d.undo()
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 41, y: 70), kind: .sponge, settings: b, color: CGColor(gray: 0, alpha: 1), sponge: .desaturate))
+        d.endStroke()
+        let g = px(d, 41, 70)
+        XCTAssertLessThan(abs(g.0 - g.1), abs(r0.0 - r0.1) / 3, "esponja: casi gris")
+        d.undo()
+        // Dedo: arrastra el blanco de la columna 40 hacia la derecha
+        XCTAssertEqual(px(d, 41, 20).1, 255)
+        XCTAssertTrue(d.beginToolStroke(at: CGPoint(x: 40.5, y: 20), kind: .smudge, settings: { var x = b; x.size = 6; x.spacing = 0.1; return x }(),
+                                        color: CGColor(gray: 0, alpha: 1)))
+        d.strokeTo(CGPoint(x: 43, y: 20))
+        d.endStroke()
+        XCTAssertGreaterThan(px(d, 42, 20).1, 120, "el dedo arrastra el blanco sobre el rojo")
+        XCTAssertEqual(d.undoLabel, "Dedo")
+    }
+
+    @MainActor
+    func testQuickMaskAndRowSelection() {
+        let d = ImageDoc(name: "Q", width: 60, height: 40, background: CGColor(gray: 1, alpha: 1))
+        d.selectRow(10, mode: .replace)
+        XCTAssertEqual(d.selection?.bounds, CGRect(x: 0, y: 10, width: 60, height: 1))
+        d.selectColumn(5, mode: .add)
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 5.5, y: 30)))
+        d.deselect()
+        d.toggleQuickMask()
+        XCTAssertNotNil(d.quickMask)
+        // En máscara rápida pintar de blanco sobre negro… primero todo negro con un trazo negro grande
+        var b = BrushSettings(); b.size = 200; b.hardness = 0.99
+        XCTAssertTrue(d.beginStroke(at: CGPoint(x: 30, y: 20), color: CGColor(gray: 0, alpha: 1), settings: b, erase: false))
+        d.endStroke()
+        var w = BrushSettings(); w.size = 10; w.hardness = 0.99
+        XCTAssertTrue(d.beginStroke(at: CGPoint(x: 30, y: 20), color: CGColor(gray: 1, alpha: 1), settings: w, erase: false))
+        d.endStroke()
+        XCTAssertEqual(d.undoLabel, "Máscara rápida")
+        XCTAssertEqual(px(d, 5, 5).0, 255, "la imagen no se pinta en máscara rápida")
+        d.toggleQuickMask()
+        XCTAssertNil(d.quickMask)
+        XCTAssertTrue(d.selectionContains(CGPoint(x: 30, y: 20)))
+        XCTAssertFalse(d.selectionContains(CGPoint(x: 5, y: 5)))
+    }
+
+    @MainActor
+    func testTextAndShapeLayers() throws {
+        let d = ImageDoc(name: "V", width: 300, height: 120, background: CGColor(gray: 1, alpha: 1))
+        let spec = TextSpec(text: "HOLA", font: "Helvetica-Bold", size: 60, color: RGBA(r: 1, g: 0, b: 0, a: 1), x: 20, y: 20)
+        let t = d.addVectorLayer(.text(spec), name: "HOLA")
+        let b = LayerRender.textBounds(spec)
+        XCTAssertGreaterThan(b.width, 100); XCTAssertGreaterThan(b.height, 50)
+        var red = 0
+        for y in Int(b.minY)..<Int(b.maxY) { for x in Int(b.minX)..<Int(b.maxX) where px(d, x, y).0 > 200 && px(d, x, y).1 < 60 { red += 1 } }
+        XCTAssertGreaterThan(red, 300, "el texto se dibuja en rojo")
+        XCTAssertTrue(d.textLayer(at: CGPoint(x: b.midX, y: b.midY)) === t)
+        // No se pinta encima sin rasterizar
+        XCTAssertFalse(d.beginStroke(at: CGPoint(x: 50, y: 50), color: CGColor(gray: 0, alpha: 1), settings: BrushSettings(), erase: false))
+        // Editar el texto y deshacer
+        var s2 = spec; s2.text = "ADIÓS"; s2.size = 30
+        d.updateKind(t.id, .text(s2), label: "Editar texto")
+        XCTAssertEqual(t.kind.text?.text, "ADIÓS")
+        d.undo()
+        XCTAssertEqual(t.kind.text?.text, "HOLA")
+        // Forma: rectángulo azul con esquinas
+        let sh = ShapeSpec(kind: .rect, x: 200, y: 20, w: 80, h: 80, fill: RGBA(r: 0, g: 0, b: 1, a: 1), stroke: nil, radius: 20)
+        let sl = d.addVectorLayer(.shape(sh), name: "Rectángulo")
+        XCTAssertGreaterThan(px(d, 240, 60).2, 240)
+        XCTAssertEqual(px(d, 201, 21).2, 255, "esquina redondeada vacía (fondo blanco)")
+        XCTAssertLessThan(px(d, 201, 21).0, 255 + 1)
+        // Guardar y abrir mantiene texto y forma editables
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("v-\(UUID().uuidString).creankimg")
+        try d.save(to: url)
+        let r = try ImageDoc.open(url)
+        XCTAssertEqual(r.layers[1].kind.text?.text, "HOLA")
+        XCTAssertEqual(r.layers[2].kind.shape?.radius, 20)
+        // Rasterizar
+        d.rasterize(sl.id)
+        XCTAssertTrue(sl.isRaster)
+        XCTAssertTrue(d.beginStroke(at: CGPoint(x: 240, y: 60), color: CGColor(gray: 0, alpha: 1), settings: BrushSettings(), erase: false))
+        d.endStroke()
+        d.undo(); d.undo()
+        XCTAssertFalse(sl.isRaster, "deshacer devuelve la forma editable")
+        // Recortar desplaza el texto
+        d.crop(to: CGRect(x: 10, y: 10, width: 200, height: 100))
+        XCTAssertEqual(t.kind.text?.x, 10)
+    }
+
+    @MainActor
+    func testPSDRoundTrip() throws {
+        let d = ImageDoc(name: "Capas", width: 120, height: 80, background: CGColor(gray: 1, alpha: 1))
+        d.dpi = 300
+        let a = d.addLayer(name: "Círculo ñ")
+        a.pixels.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
+        a.pixels.fillEllipse(in: CGRect(x: 20, y: 20, width: 40, height: 40))
+        a.opacity = 0.8
+        a.blend = .multiply
+        a.offset = CGPoint(x: 10, y: -5)
+        let b2 = d.addLayer(name: "Oculta")
+        b2.pixels.setFillColor(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)); b2.pixels.fill(CGRect(x: 0, y: 0, width: 30, height: 30))
+        b2.visible = false
+        d.activeID = a.id
+        d.makeSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 60, height: 80), transform: nil), mode: .replace)
+        d.addMask()
+        d.deselect()
+        let before = d.composite()!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("capas-\(UUID().uuidString).psd")
+        try d.savePSD(to: url)
+        // ImageIO (Vista previa, Finder) entiende el archivo
+        let flat = try XCTUnwrap(Img.loadImage(url))
+        XCTAssertEqual(flat.width, 120); XCTAssertEqual(flat.height, 80)
+        let r = try ImageDoc.openPSD(url)
+        XCTAssertEqual(r.layers.count, 3)
+        XCTAssertEqual(r.dpi, 300, accuracy: 0.01)
+        XCTAssertEqual(r.layers[1].name, "Círculo ñ")
+        XCTAssertEqual(r.layers[1].blend, .multiply)
+        XCTAssertEqual(r.layers[1].opacity, 0.8, accuracy: 0.01)
+        XCTAssertNotNil(r.layers[1].mask)
+        XCTAssertFalse(r.layers[2].visible)
+        let after = r.composite()!
+        // Comparar el resultado combinado
+        let c1 = Img.rgba(120, 80), c2 = Img.rgba(120, 80)
+        c1.draw(before, in: CGRect(x: 0, y: 0, width: 120, height: 80)); c2.draw(after, in: CGRect(x: 0, y: 0, width: 120, height: 80))
+        let d1 = Img.read(c1, IRect(x: 0, y: 0, w: 120, h: 80)), d2 = Img.read(c2, IRect(x: 0, y: 0, w: 120, h: 80))
+        var maxDiff = 0
+        for i in 0..<d1.count { maxDiff = max(maxDiff, abs(Int(d1[i]) - Int(d2[i]))) }
+        XCTAssertLessThanOrEqual(maxDiff, 3, "PSD ida y vuelta idéntico (diferencia \(maxDiff))")
+    }
+
+    @MainActor
+    func testExportFormats() throws {
+        let d = ImageDoc(name: "E", width: 200, height: 100, background: nil)
+        let l = d.layers[0]
+        l.pixels.setFillColor(CGColor(srgbRed: 0.2, green: 0.4, blue: 0.9, alpha: 1)); l.pixels.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+        var o = ExportOptions()
+        for f in ExportFormat.available where f != .psd {
+            o.format = f
+            let data = try d.exportData(o)
+            XCTAssertGreaterThan(data.count, 50, f.name)
+            if f != .pdf {
+                let src = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil), f.name)
+                let img = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil), f.name)
+                XCTAssertEqual(img.width, 200, f.name)
+            }
+        }
+        o.format = .jpeg
+        o.quality = 95; let hi = try d.exportData(o).count
+        o.quality = 10; let lo = try d.exportData(o).count
+        XCTAssertLessThan(lo, hi, "más calidad, más peso")
+        o.format = .png; o.scale = 0.5
+        let half = try d.exportData(o)
+        XCTAssertEqual(CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(half as CFData, nil)!, 0, nil)?.width, 100)
+        XCTAssertTrue(ExportFormat.available.contains(.png) && ExportFormat.available.contains(.jpeg) && ExportFormat.available.contains(.tiff))
+    }
+
+    @MainActor
+    func testSubjectSelectionRunsOrSkips() throws {
+        let d = ImageDoc(name: "S", width: 256, height: 256, background: CGColor(gray: 0.95, alpha: 1))
+        d.layers[0].pixels.setFillColor(CGColor(srgbRed: 0.8, green: 0.1, blue: 0.1, alpha: 1))
+        d.layers[0].pixels.fillEllipse(in: CGRect(x: 78, y: 78, width: 100, height: 100))
+        do {
+            let m = try d.subjectMask()
+            XCTAssertEqual(m.width, 256)
+        } catch {
+            throw XCTSkip("Vision no disponible en esta máquina: \(error.localizedDescription)")
+        }
+    }
 }

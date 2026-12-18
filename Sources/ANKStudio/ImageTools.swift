@@ -208,7 +208,7 @@ extension ImageDoc {
     }
 
     func paintBucket(at p: CGPoint, color: CGColor, tolerance: Int, contiguous: Bool, allLayers: Bool, opacity: Double) {
-        guard let l = active, !l.locked else { return }
+        guard let l = active, !l.locked, l.isRaster || (editingMask && l.mask != nil) else { return }
         let c = samplingContext(allLayers: allLayers)
         let m = Img.flood(c, seed: (Int(p.x), Int(p.y)), tolerance: tolerance, contiguous: contiguous)
         guard let mi = Img.maskContext(m, width, height).makeImage() else { return }
@@ -229,7 +229,7 @@ extension ImageDoc {
     // MARK: Degradado
 
     func gradient(from a: CGPoint, to b: CGPoint, kind: GradientKind, c1: CGColor, c2: CGColor, opacity: Double) {
-        guard let l = active, !l.locked, hypot(b.x - a.x, b.y - a.y) > 0.5 else { return }
+        guard let l = active, !l.locked, l.isRaster || (editingMask && l.mask != nil), hypot(b.x - a.x, b.y - a.y) > 0.5 else { return }
         let target = (editingMask && l.mask != nil) ? l.mask! : l.pixels
         let r = IRect(x: 0, y: 0, w: width, h: height)
         let before = Img.read(target, r)
@@ -265,6 +265,10 @@ extension ImageDoc {
                 np.draw(img, in: CGRect(x: dx, y: CGFloat(nh) - dy - CGFloat(oh), width: CGFloat(width), height: CGFloat(oh)))
             }
             l.pixels = np
+            if !l.isRaster {
+                l.kind = l.kind.shifted(dx: l.offset.x - r.minX, dy: l.offset.y - r.minY)
+                l.pixels = LayerRender.render(l.kind, nw, nh)
+            }
             if let m = l.mask, let mi = m.makeImage() {
                 let nm = Img.grayCtx(nw, nh, fill: 1)
                 nm.draw(mi, in: CGRect(x: dx, y: CGFloat(nh) - dy - CGFloat(oh), width: CGFloat(width), height: CGFloat(oh)))
@@ -282,7 +286,7 @@ extension ImageDoc {
 
     @discardableResult
     func beginTransform() -> Bool {
-        guard transformSession == nil, let l = active, !l.locked, let px = l.pixels.makeImage() else { return false }
+        guard transformSession == nil, let l = active, !l.locked, l.isRaster, let px = l.pixels.makeImage() else { return false }
         let floatCtx = Img.rgba(width, height), baseCtx = Img.rgba(width, height)
         if let sel = selection?.image {
             let lr = selectionRect(for: l)

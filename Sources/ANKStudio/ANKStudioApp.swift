@@ -38,6 +38,8 @@ struct ANKStudioApp: App {
                 Divider()
                 Button("Exportar vídeo…") { Project.shared.showExport = true }
                     .keyboardShortcut("m")
+                Button("Exportar imagen como…") { ImageStudio.shared.showExport = ImageStudio.shared.doc != nil }
+                    .keyboardShortcut("w", modifiers: [.command, .option, .shift])
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Deshacer") {
