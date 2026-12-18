@@ -137,7 +137,6 @@ final class PrompterCapture: NSObject, AVCaptureFileOutputRecordingDelegate, AVC
             }
             if quality == .max, let video, let f = PrompterCapture.bestFormat(video, fps: fps) {
                 // Calidad máxima: el mejor formato que ofrezca la cámara (resolución y fotogramas)
-                self.session.sessionPreset = .inputPriority
                 do {
                     try video.lockForConfiguration()
                     video.activeFormat = f
