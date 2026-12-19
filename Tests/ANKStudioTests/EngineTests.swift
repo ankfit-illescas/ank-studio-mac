@@ -1798,4 +1798,100 @@ final class EngineTests: XCTestCase {
             _ = pl
         }
     }
+
+    // MARK: Audio Studio
+
+    /// «Voz» sintética: armónicos a 150 Hz que suenan 0,6 s y callan 0,4 s, con ruido de fondo constante y un clic en 1,0 s.
+    static func makeNoisyVoice(_ url: URL, seconds: Double = 4, click: Bool = false) throws {
+        try? FileManager.default.removeItem(at: url)
+        let sr = 48000.0
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
+        let f = try AVAudioFile(forWriting: url, settings: fmt.settings)
+        let n = AVAudioFrameCount(sr * seconds)
+        let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n)!
+        b.frameLength = n
+        var seed: UInt64 = 42
+        for i in 0..<Int(n) {
+            let t = Double(i) / sr
+            let on = t.truncatingRemainder(dividingBy: 1) < 0.6
+            var v = 0.0
+            if on && !click { for h in 1...8 { v += 0.12 / Double(h) * sin(2 * .pi * 150 * Double(h) * t) } }
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let noise = (Double(seed >> 33) / Double(1 << 31) - 1) * 0.02
+            var x = Float(v + (click ? 0 : noise))
+            if click && i == Int(sr) { x = 0.9 }
+            b.floatChannelData![0][i] = x; b.floatChannelData![1][i] = x
+        }
+        try f.write(from: b)
+    }
+
+    func testAudioStudioCleansVoice() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let src = dir.appendingPathComponent("voz-\(UUID().uuidString).wav")
+        try EngineTests.makeNoisyVoice(src)
+        var fx = AudioFX.preset("Voz de estudio")
+        fx.engine = .spectral
+        fx.denoise = 1
+        let out = try AudioStudio.process(source: src, fx: fx)
+        let a = try AudioStudio.decode(src), b = try AudioStudio.decode(out)
+        XCTAssertEqual(a[0].count, b[0].count, "misma duración")
+        func snr(_ x: [Float]) -> Double {
+            var on = 0.0, off = 0.0, no = 0, nf = 0
+            for i in 48000..<(x.count - 4800) {
+                let t = Double(i) / 48000
+                let ph = t.truncatingRemainder(dividingBy: 1)
+                if ph > 0.1 && ph < 0.5 { on += Double(x[i] * x[i]); no += 1 } else if ph > 0.7 && ph < 0.9 { off += Double(x[i] * x[i]); nf += 1 }
+            }
+            return 10 * log10((on / Double(no)) / max(1e-12, off / Double(nf)))
+        }
+        let before = snr(a[0]), after = snr(b[0])
+        XCTAssertGreaterThan(after - before, 12, "el ruido baja (antes \(before) dB, después \(after) dB)")
+        let lufs = AudioStudio.integratedLoudness(b)
+        XCTAssertEqual(lufs, -16, accuracy: 1.2, "volumen de podcast (\(lufs) LUFS)")
+        let peak = b[0].map { abs($0) }.max() ?? 0
+        XCTAssertLessThanOrEqual(peak, 0.9 + 0.01, "techo de −1 dB")
+        // La caché devuelve el mismo archivo
+        XCTAssertEqual(try AudioStudio.process(source: src, fx: fx), out)
+    }
+
+    func testAudioStudioKeepsSync() throws {
+        let src = FileManager.default.temporaryDirectory.appendingPathComponent("clic-\(UUID().uuidString).wav")
+        try EngineTests.makeNoisyVoice(src, seconds: 2, click: true)
+        var fx = AudioFX.preset("Solo volumen y claridad")
+        fx.compress = 0.5
+        let out = try AudioStudio.process(source: src, fx: fx)
+        let b = try AudioStudio.decode(out)[0]
+        let idx = b.indices.max { abs(b[$0]) < abs(b[$1]) }!
+        XCTAssertEqual(Double(idx) / 48000, 1.0, accuracy: 0.002, "sin desfase con la imagen")
+        // IA de voz de Apple: si está en este Mac, procesa sin romper la duración
+        if AudioStudio.voiceIsolationAvailable {
+            var v = AudioFX.preset("Voz de estudio"); v.engine = .voice
+            let vo = try AudioStudio.process(source: src, fx: v)
+            XCTAssertEqual(try AudioStudio.decode(vo)[0].count, b.count)
+        }
+    }
+
+    @MainActor
+    func testAudioStudioInTimeline() async throws {
+        let src = FileManager.default.temporaryDirectory.appendingPathComponent("tl-\(UUID().uuidString).wav")
+        try EngineTests.makeNoisyVoice(src)
+        let (m, lm) = try await MediaLoader.load(src)
+        var fx = AudioFX.preset("Voz de estudio"); fx.engine = .spectral
+        _ = try AudioFXStore.shared.prepare(source: src, fx: fx)
+        var c = Clip(mediaId: m.id, track: 0, isAudioOnly: true, start: 0, inPoint: 0, outPoint: m.duration, linkedAudio: false)
+        let set = SeqSettings(width: 640, height: 360, fps: 30)
+        let plain = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: set)
+        c.audioFX = fx
+        let clean = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: set)
+        // En un silencio de la voz (solo ruido) la versión limpia suena mucho menos
+        let n0 = try EngineTests.rms(plain, from: 1.72, to: 1.88), n1 = try EngineTests.rms(clean, from: 1.72, to: 1.88)
+        XCTAssertLessThan(n1, n0 * 0.5, "ruido original \(n0), limpio \(n1)")
+        // A/B: con «escuchar original» vuelve el sonido de siempre
+        c.audioFX?.bypass = true
+        let ab = CompositionBuilder.build(clips: [c], loaded: [m.id: lm], settings: set)
+        XCTAssertEqual(try EngineTests.rms(ab, from: 1.72, to: 1.88), n0, accuracy: n0 * 0.05)
+        // Se guarda con el proyecto
+        let data = try JSONEncoder().encode(c)
+        XCTAssertEqual(try JSONDecoder().decode(Clip.self, from: data).audioFX?.preset, "Voz de estudio")
+    }
 }

@@ -87,11 +87,14 @@ enum CompositionBuilder {
         var aps: [(clip: Clip, key: String)] = []
         let audioClips = flattenAudio(clips, prefix: "", volume: 1, mutedA: mutedA)
         for (c, key) in audioClips.sorted(by: { $0.0.start < $1.0.start }) {
-            guard let lm = loaded[c.mediaId], c.length > 0.001, let src = lm.audio else { continue }
+            guard let lm = loaded[c.mediaId], c.length > 0.001, var src = lm.audio else { continue }
+            var range = lm.audioRange
+            // Audio Studio: versión limpia si ya está lista
+            if let fx = c.audioFX, let r = AudioFXStore.shared.track(source: lm.asset.url, fx: fx) { src = r.track; range = r.range }
             let t = at[key] ?? comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             guard let t else { continue }
             at[key] = t
-            if insert(c, src, lm.audioRange, pre: 0, post: 0, into: t) { aps.append((c, key)) }
+            if insert(c, src, range, pre: 0, post: 0, into: t) { aps.append((c, key)) }
         }
 
         // ---- Vídeo

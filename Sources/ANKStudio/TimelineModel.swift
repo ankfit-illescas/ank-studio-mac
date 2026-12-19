@@ -37,6 +37,8 @@ struct Clip: Identifiable, Codable, Equatable {
     var title: TitleSpec?
     /// Capa de ajuste: aplica sus efectos a todo lo que hay debajo durante su duración.
     var isAdjustment = false
+    /// Audio Studio: limpieza de voz (nil = sonido original).
+    var audioFX: AudioFX?
 
     static let nestMediaID = UUID(uuidString: "00000000-0000-0000-0000-00000000A11D")!
     static let adjustMediaID = UUID(uuidString: "00000000-0000-0000-0000-00000000AD15")!
@@ -62,7 +64,7 @@ struct Clip: Identifiable, Codable, Equatable {
 
 extension Clip {
     enum CodingKeys: String, CodingKey {
-        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName, keyframes, title, isAdjustment
+        case id, mediaId, track, isAudioOnly, start, inPoint, outPoint, linkedAudio, speed, volume, fadeIn, fadeOut, effects, motion, transIn, transOut, children, nestName, keyframes, title, isAdjustment, audioFX
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -87,6 +89,7 @@ extension Clip {
         keyframes = try c.decodeIfPresent([String: [Keyframe]].self, forKey: .keyframes) ?? [:]
         title = try c.decodeIfPresent(TitleSpec.self, forKey: .title)
         isAdjustment = try c.decodeIfPresent(Bool.self, forKey: .isAdjustment) ?? false
+        audioFX = try c.decodeIfPresent(AudioFX.self, forKey: .audioFX)
     }
 
     // MARK: Fotogramas clave

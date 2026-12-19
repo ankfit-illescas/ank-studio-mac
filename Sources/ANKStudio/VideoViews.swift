@@ -475,6 +475,9 @@ struct InspectorView: View {
                             fadeRow("Entrada suave", value: c.fadeIn) { v in p.modifySelected { $0.fadeIn = v } }
                             fadeRow("Salida suave", value: c.fadeOut) { v in p.modifySelected { $0.fadeOut = v } }
                         }
+                        section("Audio Studio") {
+                            AudioStudioPanel(p: p, clip: c)
+                        }
                     }
 
                     if c.isTitle, sel.count == 1 {
